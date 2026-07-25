@@ -1,13 +1,15 @@
 # Firmware freeze tool
 
-**Status:** deploy side shipped (2026-07-26) — `tools/freeze/` pure logic
-(`manifest`, `config`, `paths`) + the staging drop (`stage.drop_frozen`,
-`remote.read_frozen_manifest`, `cli._apply_frozen`), gated behind the positive
-`_frozen`-marker firmware probe, all under `tests/tools/`. The **build tier**
-(`build.py`/`cli.py`/`freeze.py` — the actual firmware compile, which must emit the
-`_frozen` marker) is not started.
-**Area:** `tools/freeze/` + `freeze.py` (repo root); reads `src/configs/<env>.yaml`'s `freezer:` block; `tools/deploy/{stage,remote,cli}.py`
-**Prereq for the build:** an esp-idf toolchain (Docker); content-drift ledger wants the same per-file hashing `--mpy` would benefit from.
+**Status:** built end-to-end (2026-07-26), esp32 only — `freeze.py` + `tools/freeze/`
+(`manifest`, `config`, `paths`, `build`, `cli`) build a firmware freezing a board's
+`freezer:` modules **plus the `_frozen` presence marker**, and the deploy side
+(`stage.drop_frozen`, `remote.read_frozen_manifest`, `cli._apply_frozen`) strips
+them from staging behind that marker probe. All pure logic is under `tests/tools/`;
+`--manifest-only` runs the whole tier without a toolchain. **Unverified on real
+hardware:** the container build (`build.run`) and the flash offset haven't been
+run against a board yet. rp2 and the content-drift ledger are not built.
+**Area:** `freeze.py` + `tools/freeze/`; reads `src/configs/<env>.yaml`'s `freezer:` block; `tools/deploy/{stage,remote,cli}.py`
+**Prereq for a real build:** Docker + the esp-idf image (`espressif/idf:v5.2.3`). Content-drift ledger wants the same per-file hashing `--mpy` would benefit from.
 
 ## Motivation
 
@@ -209,38 +211,51 @@ config already pins.
 ## CLI surface (click, mirrors deploy.py)
 
 ```
-freeze [OPTIONS]
+freeze [OPTIONS]                       # ./freeze.py
       --config NAME     Board env whose freezer: block drives the build (else
                         auto-detect from a connected board, like deploy)
-      --manifest-only   Generate + print manifest.py and the resolved build
-                        command; build nothing (the --dry-run analogue)
+      --manifest-only   Generate + print the manifest, the _frozen marker, the
+                        build script, and the docker command; build nothing
       --out PATH        Override the config's out: path
-      --no-cache        Force a clean container build
+  -d, --device PATH     Serial port for --config auto-detect (else mpremote picks)
 ```
 
 Deliberately **not** a flasher: emit the `.bin` to `out:` and print the flash
-command (`esptool.py … write_flash` / UF2 copy / Thonny). Flashing is a
-one-liner the operator runs deliberately, and keeping it out means `freeze` never
-needs the board attached — it's a pure host build.
+command (`build.flash_hint`: `esptool.py … write_flash` for esp32, a BOOTSEL copy
+for rp2). Flashing is a one-liner the operator runs deliberately, and keeping it
+out means `freeze` never needs the board attached — it's a pure host build.
+
+**The container build.** `build.py` is the thin toolchain boundary (like
+`deploy/remote.py`): it assembles a generated `build.sh` + a `docker run` argv and
+shells out. Everything that decides *what* runs — the container mount points the
+manifest freezes from (`/project/src`, `/project/gen`), the clone-ref/board/
+FROZEN_MANIFEST script, the artifact path, the flash hint — is pure and unit-tested;
+only `build.run` (the actual `docker run`) is untestable. The build is hermetic: it
+clones MicroPython at `micropython_ref` and builds mpy-cross + the port inside the
+container, so the frozen bytecode's ABI matches by construction. The one caveat
+carried by the sketch — the esp32 flash **offset** (`-z 0x1000`) — is printed with
+a "confirm for your board" note rather than trusted blindly.
 
 ## Module layout
+
+All shipped (esp32):
 
 ```
 freeze.py                 # repo-root entry point (like deploy.py)
 tools/freeze/
-  cli.py        # click orchestration: resolve config → render manifest → build
-  config.py     # read the freezer: block (reuse tools/deploy/config idioms)
-  manifest.py   # render_manifest() — pure, unit-tested
-  paths.py      # frozen_paths() + resolve_frozen_drop() — shared with deploy staging (shipped)
-  build.py      # THIN shell around the Docker/make toolchain (the mpremote-analogue boundary)
+  cli.py        # click orchestration: resolve config → gen manifest+marker+script → build
+  config.py     # load() + freezer() + build_spec() (validated build coordinates)
+  manifest.py   # render_manifest() + marker_source() + validate_entries() — pure
+  paths.py      # frozen_paths() + resolve_frozen_drop() — shared with deploy staging
+  build.py      # THIN shell: pure command/script/argv/artifact assembly + run() boundary
 ```
 
-`tools/freeze/` sits outside `src/` like `tools/deploy/`, so it never deploys.
-`manifest.py`, `config.py`, and `paths.py` are shipped; `stage.drop_frozen` +
-`remote.read_frozen_manifest` + `cli._apply_frozen` wire the deploy side.
-`cli.py`/`build.py`/`freeze.py` (the build tier) are still to come — and the build
-**must emit the frozen-only `_frozen` marker module** the presence probe reads, or
-`read_frozen_manifest` will report every built board as stock and never drop.
+`tools/freeze/` sits outside `src/` like `tools/deploy/`, so it never deploys. The
+deploy side is wired via `stage.drop_frozen` + `remote.read_frozen_manifest` +
+`cli._apply_frozen`. The build emits the frozen-only `_frozen` marker module
+(`manifest.marker_source`, frozen from the `/project/gen` mount) that the presence
+probe reads — without it `read_frozen_manifest` would report every built board as
+stock and never drop.
 
 ## Edge cases
 
@@ -266,8 +281,9 @@ tools/freeze/
   last uses a scripted `_FakeFrozenRemote`, mirroring the existing fakes).
 - `remote.read_frozen_manifest`: the untestable mpremote boundary, kept thin;
   exercised by hand once an `OUTHOUSE_` build exists.
-- `build.py`: kept thin and mocked; the real esp-idf/make boundary is exercised
-  by hand once per firmware, then the artifact is reused.
+- `build.py`: its command/script/argv/artifact assembly is unit-tested
+  (`BuildTest.py`); only `build.run` (the `docker run`) is a boundary. `cli.py` is
+  exercised end-to-end via `./freeze.py --config d1mini --manifest-only` (no Docker).
 
 ## Incremental order
 
@@ -277,10 +293,12 @@ tools/freeze/
    wired beside `keep_only_config`, gated on a `freezer:` block *and* the positive
    `_frozen`-marker firmware probe. Ships membership-drift detection + the
    `OUTHOUSE_` visible-flag contract.~~ **(done)**
-3. `build.py` + `cli.py` + `freeze.py`: the Dockerised esp32 build producing
-   `out:` — and it **must freeze the `_frozen` marker module** so step 2's probe
-   sees the board as frozen. Manual verification on the d1mini (flash `OUTHOUSE_…`,
-   deploy, confirm the frozen modules import and the FS shrank).
+3. ~~`build.py` + `cli.py` + `freeze.py`: the Dockerised esp32 build producing
+   `out:`, freezing the `_frozen` marker so step 2's probe sees the board as
+   frozen. Pure assembly tested; `--manifest-only` runs the tier without a
+   toolchain.~~ **(done, esp32)** — still needs one **on-hardware pass**: run the
+   real `docker run`, flash `OUTHOUSE_…` to the d1mini, deploy, and confirm the
+   frozen modules import and the FS shrank (and pin the flash offset).
 4. Content-drift ledger (hash frozen source at build, warn on deploy) — the robust
    tier, shareable with an `--mpy` skip-unchanged optimisation later.
 5. rp2 builder (second container) if/when we want to freeze on the Pico 2.
