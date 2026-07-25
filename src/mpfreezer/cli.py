@@ -46,7 +46,10 @@ _MARKER = "_frozen.py"
               help="Write the built image here instead of the config's out: path.")
 @click.option("-d", "--device", default=None,
               help="Serial port for --config auto-detect (else mpremote picks).")
-def main(env, manifest_only, out_override, device):
+@click.option("--runtime", default=None, metavar="NAME",
+              help="Container runtime (podman/docker). Default: $FREEZE_RUNTIME, "
+                   "else whichever is on PATH (podman preferred).")
+def main(env, manifest_only, out_override, device, runtime):
     """Build a MicroPython firmware with a board's declared modules frozen in."""
     env = _resolve_env(env, device)
     config_path = deploy_config.config_path(_SRC, env)
@@ -64,13 +67,17 @@ def main(env, manifest_only, out_override, device):
         image = build_mod.default_image(port)
         script = build_mod.render_build_script(
             port, spec["board"], spec["micropython_ref"], out_basename)
+        # --manifest-only still resolves the runtime so the printed command is the
+        # real one; a missing runtime is worth surfacing before a real build too.
+        runtime = build_mod.container_runtime(runtime)
     except build_mod.FreezeBuildError as e:
         raise click.ClickException(str(e))
 
     work = tempfile.mkdtemp(prefix="pico-freeze-")
     try:
         gen = _write_gen(work, entries, script)
-        argv = build_mod.docker_argv(image, _SRC, gen, os.path.dirname(out_path))
+        argv = build_mod.container_argv(
+            runtime, image, _SRC, gen, os.path.dirname(out_path))
 
         click.echo("Freezing {} module(s) for {} ({}/{}): {}".format(
             len(entries), env, port, spec["board"], ", ".join(entries)))
@@ -114,7 +121,7 @@ def _report(gen, argv, port, out_path):
         click.echo("\n----- gen/{} -----".format(name))
         with open(os.path.join(gen, name)) as f:
             click.echo(f.read().rstrip("\n"))
-    click.echo("\n----- docker command -----")
+    click.echo("\n----- container command -----")
     click.echo(" ".join(argv))
     click.echo("\n----- after build, flash with -----")
     click.echo(build_mod.flash_hint(port, out_path))

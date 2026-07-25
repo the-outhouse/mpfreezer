@@ -12,7 +12,15 @@ image into the mounted output dir. Flashing stays a separate, deliberate step
 (flash_hint prints the command). See docs/todos/freeze-tool.md.
 """
 
+import os
+import shutil
 import subprocess
+
+# Container runtimes this tool can drive, in auto-detect preference order. podman
+# and docker are drop-in for the run / -v / --rm subset used here, so either
+# works; podman is tried first (rootless, and what this project is developed
+# against). Override with --runtime or $FREEZE_RUNTIME.
+_RUNTIME_CANDIDATES = ("podman", "docker")
 
 # Container-internal mount points. The manifest freezes from CONTAINER_SRC and
 # CONTAINER_GEN (not host paths), so the frozen module paths are stable regardless
@@ -38,6 +46,28 @@ _ARTIFACT = {
 
 class FreezeBuildError(RuntimeError):
     """The container build failed or a port/image isn't supported."""
+
+
+def container_runtime(explicit=None):
+    """Resolve the container runtime to use.
+
+    Precedence: *explicit* (the --runtime flag) > $FREEZE_RUNTIME > the first of
+    _RUNTIME_CANDIDATES found on PATH. A named-but-absent runtime is an error
+    (better than falling back to one the operator didn't ask for). Raises
+    FreezeBuildError when nothing usable is found.
+    """
+    choice = explicit or os.environ.get("FREEZE_RUNTIME")
+    if choice:
+        if not shutil.which(choice):
+            raise FreezeBuildError(
+                "container runtime {!r} not found on PATH".format(choice))
+        return choice
+    for candidate in _RUNTIME_CANDIDATES:
+        if shutil.which(candidate):
+            return candidate
+    raise FreezeBuildError(
+        "no container runtime found — install podman or docker, or set "
+        "$FREEZE_RUNTIME to the one to use.")
 
 
 def default_image(port):
@@ -89,16 +119,20 @@ def render_build_script(port, board, micropython_ref, out_basename):
     )
 
 
-def docker_argv(image, src_dir, gen_dir, out_dir, script_container_path=None):
-    """Return the `docker run` argv mounting the build's inputs and output.
+def container_argv(runtime, image, src_dir, gen_dir, out_dir,
+                   script_container_path=None):
+    """Return the `<runtime> run` argv mounting the build's inputs and output.
 
-    *src_dir* / *gen_dir* mount read-only (the source and generated files are
-    inputs the build must not mutate); *out_dir* mounts read-write for the
-    artifact. Runs the generated build.sh from the gen mount.
+    *runtime* is "podman" or "docker" (see container_runtime) — identical flags
+    for this run / -v / --rm subset. *src_dir* / *gen_dir* mount read-only (the
+    source and generated files are inputs the build must not mutate); *out_dir*
+    mounts read-write for the artifact. Runs the generated build.sh from the gen
+    mount. (On an SELinux-enforcing host, rootless bind mounts may need a `:z`
+    relabel — see docs/todos/freeze-tool.md.)
     """
     script = script_container_path or (CONTAINER_GEN + "/build.sh")
     return [
-        "docker", "run", "--rm",
+        runtime, "run", "--rm",
         "-v", "{}:{}:ro".format(src_dir, CONTAINER_SRC),
         "-v", "{}:{}:ro".format(gen_dir, CONTAINER_GEN),
         "-v", "{}:{}".format(out_dir, CONTAINER_OUT),

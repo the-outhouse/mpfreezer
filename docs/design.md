@@ -9,7 +9,7 @@ them from staging behind that marker probe. All pure logic is under `tests/tools
 hardware:** the container build (`build.run`) and the flash offset haven't been
 run against a board yet. rp2 and the content-drift ledger are not built.
 **Area:** `freeze.py` + `tools/freeze/`; reads `src/configs/<env>.yaml`'s `freezer:` block; `tools/deploy/{stage,remote,cli}.py`
-**Prereq for a real build:** Docker + the esp-idf image (`espressif/idf:v5.2.3`). Content-drift ledger wants the same per-file hashing `--mpy` would benefit from.
+**Prereq for a real build:** a container runtime (podman or docker) + the esp-idf image (`espressif/idf:v5.2.3`). Content-drift ledger wants the same per-file hashing `--mpy` would benefit from.
 
 ## Motivation
 
@@ -218,6 +218,8 @@ freeze [OPTIONS]                       # ./freeze.py
                         build script, and the docker command; build nothing
       --out PATH        Override the config's out: path
   -d, --device PATH     Serial port for --config auto-detect (else mpremote picks)
+      --runtime NAME    Container runtime (podman/docker); default $FREEZE_RUNTIME
+                        then whichever is on PATH (podman preferred)
 ```
 
 Deliberately **not** a flasher: emit the `.bin` to `out:` and print the flash
@@ -226,15 +228,19 @@ for rp2). Flashing is a one-liner the operator runs deliberately, and keeping it
 out means `freeze` never needs the board attached — it's a pure host build.
 
 **The container build.** `build.py` is the thin toolchain boundary (like
-`deploy/remote.py`): it assembles a generated `build.sh` + a `docker run` argv and
-shells out. Everything that decides *what* runs — the container mount points the
-manifest freezes from (`/project/src`, `/project/gen`), the clone-ref/board/
-FROZEN_MANIFEST script, the artifact path, the flash hint — is pure and unit-tested;
-only `build.run` (the actual `docker run`) is untestable. The build is hermetic: it
-clones MicroPython at `micropython_ref` and builds mpy-cross + the port inside the
-container, so the frozen bytecode's ABI matches by construction. The one caveat
-carried by the sketch — the esp32 flash **offset** (`-z 0x1000`) — is printed with
-a "confirm for your board" note rather than trusted blindly.
+`deploy/remote.py`): it assembles a generated `build.sh` + a `<runtime> run` argv
+and shells out. The runtime is **podman or docker** — drop-in for the
+`run`/`-v`/`--rm` subset used here — resolved by `build.container_runtime`
+(`--runtime` > `$FREEZE_RUNTIME` > first on PATH, podman first). Everything that
+decides *what* runs — the container mount points the manifest freezes from
+(`/project/src`, `/project/gen`), the clone-ref/board/FROZEN_MANIFEST script, the
+artifact path, the flash hint — is pure and unit-tested; only `build.run` (the
+actual `run`) is untestable. The build is hermetic: it clones MicroPython at
+`micropython_ref` and builds mpy-cross + the port inside the container, so the
+frozen bytecode's ABI matches by construction. Two caveats it prints rather than
+trusts blindly: the esp32 flash **offset** (`-z 0x1000`, "confirm for your board"),
+and — on an **SELinux-enforcing** host — rootless podman bind mounts may need a
+`:z`/`:Z` relabel suffix on the `-v` mounts if the build can't read `/project/src`.
 
 ## Module layout
 

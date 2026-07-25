@@ -1,4 +1,5 @@
 import unittest
+from unittest import mock
 
 from tools.freeze import build
 
@@ -69,11 +70,56 @@ class RenderBuildScriptTest(unittest.TestCase):
             build.render_build_script("rp2", "RPI_PICO2", "v1.28.0", "x.uf2")
 
 
-class DockerArgvTest(unittest.TestCase):
+class ContainerRuntimeTest(unittest.TestCase):
 
-    def _argv(self):
-        return build.docker_argv(
-            "espressif/idf:v5.2.3", "/repo/src", "/tmp/gen", "/repo/out")
+    def test_ExplicitRuntime_IsUsedWhenOnPath(self):
+        # Arrange — the --runtime flag names podman, and it's installed
+        with mock.patch("tools.freeze.build.shutil.which",
+                        side_effect=lambda name: name == "podman"):
+            # Act / Assert
+            self.assertEqual(build.container_runtime("podman"), "podman")
+
+    def test_ExplicitRuntime_AbsentOnPath_Raises(self):
+        # Arrange — asked for docker but it isn't installed; don't silently swap
+        with mock.patch("tools.freeze.build.shutil.which", return_value=None):
+            # Act / Assert
+            with self.assertRaises(build.FreezeBuildError):
+                build.container_runtime("docker")
+
+    def test_EnvVarOverride_IsHonoured(self):
+        # Arrange
+        with mock.patch("tools.freeze.build.shutil.which",
+                        side_effect=lambda name: name == "docker"), \
+             mock.patch.dict("os.environ", {"FREEZE_RUNTIME": "docker"}):
+            # Act / Assert
+            self.assertEqual(build.container_runtime(), "docker")
+
+    def test_AutoDetect_PrefersPodman(self):
+        # Arrange — both installed, no explicit choice
+        with mock.patch("tools.freeze.build.shutil.which", return_value="/usr/bin/x"), \
+             mock.patch.dict("os.environ", {}, clear=True):
+            # Act / Assert — podman is first in the candidate order
+            self.assertEqual(build.container_runtime(), "podman")
+
+    def test_NoneAvailable_Raises(self):
+        # Arrange
+        with mock.patch("tools.freeze.build.shutil.which", return_value=None), \
+             mock.patch.dict("os.environ", {}, clear=True):
+            # Act / Assert
+            with self.assertRaises(build.FreezeBuildError):
+                build.container_runtime()
+
+
+class ContainerArgvTest(unittest.TestCase):
+
+    def _argv(self, runtime="podman"):
+        return build.container_argv(
+            runtime, "espressif/idf:v5.2.3", "/repo/src", "/tmp/gen", "/repo/out")
+
+    def test_LeadsWithTheChosenRuntime(self):
+        # Act / Assert — podman or docker, whatever was resolved
+        self.assertEqual(self._argv("podman")[0], "podman")
+        self.assertEqual(self._argv("docker")[0], "docker")
 
     def test_MountsSourceAndGenReadOnly(self):
         # Act
@@ -94,7 +140,7 @@ class DockerArgvTest(unittest.TestCase):
     def test_RunsTheGeneratedBuildScript(self):
         # Act / Assert
         argv = self._argv()
-        self.assertEqual(argv[0], "docker")
+        self.assertEqual(argv[1], "run")
         self.assertEqual(argv[-2:], ["bash", build.CONTAINER_GEN + "/build.sh"])
 
 
