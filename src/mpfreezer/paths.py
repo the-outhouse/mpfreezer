@@ -26,3 +26,28 @@ def frozen_paths(config):
     if not entries:
         return ()
     return tuple(entries)
+
+
+def resolve_frozen_drop(declared, on_board):
+    """Decide which declared-frozen paths are safe to strip from staging.
+
+    *declared* is the config's `freezer.freeze` list; *on_board* is what the
+    board's firmware actually froze (Remote.read_frozen_manifest, called only once
+    the board is known to be on OUTHOUSE firmware — a stock board is handled by the
+    caller before this runs). Returns (to_drop, drift):
+
+    - **to_drop** — declared paths the firmware *does* carry frozen. Only these are
+      safe to remove: stripping a path the firmware never froze would leave the
+      board unable to import it. This is the fail-safe direction — when in doubt,
+      keep the source.
+    - **drift** — declared paths the firmware did *not* freeze. The config and the
+      flashed image disagree (someone edited the freeze list without reflashing);
+      the caller warns and ships them as source rather than dropping them.
+
+    Modules the firmware froze but the config no longer declares are ignored: not
+    dropping them just ships redundant source, never a broken import.
+    """
+    board = set(on_board or ())
+    to_drop = tuple(d for d in declared if d in board)
+    drift = tuple(d for d in declared if d not in board)
+    return to_drop, drift

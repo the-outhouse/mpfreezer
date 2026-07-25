@@ -114,5 +114,53 @@ class FrozenPathsTest(unittest.TestCase):
             result, ("microdot", "utemplate", "lib/yaml.py", "lib/crypto", "lib/net"))
 
 
+class ResolveFrozenDropTest(unittest.TestCase):
+
+    def test_DropsOnlyPathsTheFirmwareActuallyFroze(self):
+        # Arrange — config declares five, but the flashed firmware froze three
+        declared = ["microdot", "utemplate", "lib/yaml.py", "lib/crypto", "lib/net"]
+        on_board = ["microdot", "utemplate", "lib/yaml.py"]
+
+        # Act
+        to_drop, drift = paths.resolve_frozen_drop(declared, on_board)
+
+        # Assert — strip the three that are in flash; the other two are drift
+        self.assertEqual(to_drop, ("microdot", "utemplate", "lib/yaml.py"))
+        self.assertEqual(drift, ("lib/crypto", "lib/net"))
+
+    def test_AllFrozen_DropsEverythingDeclared(self):
+        # Arrange — the matched case: firmware froze exactly what config declares
+        declared = ["microdot", "lib/net"]
+
+        # Act
+        to_drop, drift = paths.resolve_frozen_drop(declared, ["lib/net", "microdot"])
+
+        # Assert — order follows the declared list, not the board's
+        self.assertEqual(to_drop, ("microdot", "lib/net"))
+        self.assertEqual(drift, ())
+
+    def test_NothingFrozen_DropsNothing_AllDrift(self):
+        # Arrange — an empty on-board manifest (OUTHOUSE firmware froze nothing)
+        declared = ["microdot", "lib/net"]
+
+        # Act
+        to_drop, drift = paths.resolve_frozen_drop(declared, [])
+
+        # Assert — the fail-safe direction: keep the source
+        self.assertEqual(to_drop, ())
+        self.assertEqual(drift, ("microdot", "lib/net"))
+
+    def test_FirmwareFrozeExtras_AreIgnored(self):
+        # Arrange — firmware froze a module the config no longer declares
+        declared = ["microdot"]
+
+        # Act
+        to_drop, drift = paths.resolve_frozen_drop(declared, ["microdot", "lib/old"])
+
+        # Assert — not our concern; only declared paths are considered
+        self.assertEqual(to_drop, ("microdot",))
+        self.assertEqual(drift, ())
+
+
 if __name__ == "__main__":
     unittest.main()
