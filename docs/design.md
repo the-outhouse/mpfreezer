@@ -1,8 +1,13 @@
 # Firmware freeze tool
 
-**Status:** idea / not started
-**Area:** new `tools/freeze/` + `freeze.py` (repo root); reads `src/configs/<env>.yaml`'s `freezer:` block; touches `tools/deploy/stage.py`
-**Prereq:** none to build the firmware; the *drift guard* (below) wants the same per-file hashing `--mpy` would benefit from, but nothing blocks a first cut.
+**Status:** deploy side shipped (2026-07-26) — `tools/freeze/` pure logic
+(`manifest`, `config`, `paths`) + the staging drop (`stage.drop_frozen`,
+`remote.read_frozen_manifest`, `cli._apply_frozen`), gated behind the positive
+`_frozen`-marker firmware probe, all under `tests/tools/`. The **build tier**
+(`build.py`/`cli.py`/`freeze.py` — the actual firmware compile, which must emit the
+`_frozen` marker) is not started.
+**Area:** `tools/freeze/` + `freeze.py` (repo root); reads `src/configs/<env>.yaml`'s `freezer:` block; `tools/deploy/{stage,remote,cli}.py`
+**Prereq for the build:** an esp-idf toolchain (Docker); content-drift ledger wants the same per-file hashing `--mpy` would benefit from.
 
 ## Motivation
 
@@ -120,7 +125,7 @@ fine; do **not** try to freeze `templates/` (the caches) — same reasoning as
 `stage._MPY_SKIP_DIRS`. The manifest builder should refuse a `templates/` entry
 loudly rather than bake stale caches into flash.
 
-## The load-bearing integration: staging must drop frozen paths
+## The load-bearing integration: staging must drop frozen paths  *(shipped)*
 
 This is the part that makes freezing correct or silently broken, and it's the
 same shadowing hazard `--mpy` already solves (`cli._remove_shadowing_sources`).
@@ -129,34 +134,40 @@ MicroPython searches `sys.path` with the **filesystem before `.frozen`** — so 
 `lib/yaml.py` (or `.mpy`) left on the device **shadows the frozen copy**, and the
 board runs the filesystem version while the frozen one is dead weight in flash. A
 board flashed with `OUTHOUSE_…` firmware must therefore be deployed with the
-frozen paths **removed from the tree**:
+frozen paths **removed from the tree** — `stage.drop_frozen` (sibling to
+`keep_only_config`) does exactly that, reading the src-relative list from
+`freeze.paths.frozen_paths(config)`.
 
-```python
-# tools/freeze/paths.py (shared by freeze + deploy)
+But dropping must never outrun the firmware. Strip `lib/yaml.py` from a board that
+*isn't* actually running frozen firmware and it can no longer import it — a bricked
+boot, not a wasted flash byte. So the drop is gated on a **positive, fail-safe
+firmware-presence probe**, not on the config alone.
 
-def frozen_paths(config):
-    """The src-relative paths this board's firmware has frozen, or ()."""
-    fz = config.get("freezer") or {}
-    return tuple(fz.get("freeze", ()))
-```
+### The `_frozen` marker (the presence signal)
 
-```python
-# tools/deploy/stage.py — new sibling to keep_only_config
-def drop_frozen(root, frozen):
-    """Remove staged files/dirs that the board's firmware already carries frozen.
+The check is positive: a board is treated as frozen **only when it says so**,
+never inferred from the config. The freeze build bakes in a generated **`_frozen`
+marker module** — a frozen-only `MODULES = [...]` listing exactly what it froze.
+`remote.read_frozen_manifest()` imports it:
 
-    A filesystem module shadows its frozen twin (sys.path: FS before .frozen), so
-    shipping it would silently run un-frozen source and waste the flash we froze
-    into. Mirror of the --mpy shadowing removal, but decided from config, not from
-    walking the device.
-    """
-```
+- import succeeds → the board is on `OUTHOUSE_` firmware; the list says what's in flash.
+- `ImportError` → stock firmware → `None` → **drop nothing**, ship the modules as source.
 
-`deploy.py` reads `freezer.freeze` from the config it's already resolved and calls
-`drop_frozen` in the same place it calls `keep_only_config`. **No new flag** — a
-board whose config declares `freezer:` is a board running frozen firmware, so the
-deploy tailors itself automatically. (A board with the `freezer:` block but stock
-firmware flashed would then be *missing* those modules — see drift.)
+`cli._apply_frozen` ties it together (it runs beside `keep_only_config`, so there
+is **no new flag** — a `freezer:` block is the whole trigger):
+
+1. `declared = frozen_paths(config)`; empty ⇒ ordinary board, the probe never runs.
+2. `on_board = remote.read_frozen_manifest()`; `None` (stock) or a probe error ⇒
+   ship as source, print how to flash `OUTHOUSE_`.
+3. `to_drop, drift = resolve_frozen_drop(declared, on_board)` — strip only paths the
+   firmware *actually* froze; keep the rest as source.
+
+Every failure mode (stock board, drifted firmware, unreachable probe) resolves
+toward **keeping the source** — a redundant copy, never a missing import.
+
+This is why the `freezer:` block already in `configs/d1mini.yaml` is safe today
+with no `OUTHOUSE_` firmware built yet: the probe returns `None`, so the deploy
+ships `microdot`/`lib/*` as source exactly as before.
 
 ## The footgun: drift between frozen firmware and edited source
 
@@ -166,19 +177,25 @@ Freezing pins those modules to whatever was compiled into the firmware. Edit
 the edit vanishes with no error. This is the freeze equivalent of "forgot to
 reflash," and it will bite.
 
-Two tiers:
+Three tiers, the first two shipped:
 
-- **MVP — declare the contract.** Frozen == pinned; changing a frozen module
-  means rebuild + reflash. Print it every deploy that drops frozen paths
-  (`"lib/crypto is frozen into firmware; run ./freeze.py to pick up changes"`),
-  and keep the `OUTHOUSE_` filename prefix so a running board's firmware name is a
-  visible flag.
-- **Robust — drift detection.** At build time, record a hash of each frozen file
-  into a manifest ledger next to `out:` (e.g. `keys/`-style
-  `micropython/1.28/OUTHOUSE_….frozen.json` = `{path: sha}`). `deploy.py` rehashes
-  the current `src/` frozen paths and **warns loudly** if any differ from what the
-  firmware froze. This is the same per-file-hash machinery that would also let
-  `--mpy` skip unchanged modules; worth sharing.
+- **Membership drift (shipped).** `resolve_frozen_drop` already splits `declared`
+  against the board's live `_frozen` manifest: a path the config freezes but the
+  *firmware* didn't (someone edited the freeze list without reflashing) lands in
+  the `drift` bucket, and `_apply_frozen` **warns and ships it as source** rather
+  than dropping it. So adding/removing an entry can't strand a board — worst case
+  is a redundant source copy until the next reflash.
+- **The contract, made visible (shipped).** Frozen == pinned; changing a frozen
+  module's *contents* still means rebuild + reflash. The `OUTHOUSE_` filename
+  prefix keeps a running board's firmware name a visible flag, and the stock-board
+  path prints how to flash it.
+- **Content drift (not built).** Membership drift can't catch an *edited* frozen
+  file whose path still matches — `lib/crypto/keystore.py` changed but still
+  frozen-by-name reports no drift. Record a hash of each frozen file at build time
+  into a ledger next to `out:` (`micropython/1.28/OUTHOUSE_….frozen.json` =
+  `{path: sha}`); `deploy.py` rehashes the current `src/` frozen paths and warns
+  when any differ. Same per-file-hash machinery that would let `--mpy` skip
+  unchanged modules; worth sharing.
 
 ## ABI / fleet note
 
@@ -214,22 +231,27 @@ tools/freeze/
   cli.py        # click orchestration: resolve config → render manifest → build
   config.py     # read the freezer: block (reuse tools/deploy/config idioms)
   manifest.py   # render_manifest() — pure, unit-tested
-  paths.py      # frozen_paths() — shared with deploy staging
+  paths.py      # frozen_paths() + resolve_frozen_drop() — shared with deploy staging (shipped)
   build.py      # THIN shell around the Docker/make toolchain (the mpremote-analogue boundary)
 ```
 
 `tools/freeze/` sits outside `src/` like `tools/deploy/`, so it never deploys.
+`manifest.py`, `config.py`, and `paths.py` are shipped; `stage.drop_frozen` +
+`remote.read_frozen_manifest` + `cli._apply_frozen` wire the deploy side.
+`cli.py`/`build.py`/`freeze.py` (the build tier) are still to come — and the build
+**must emit the frozen-only `_frozen` marker module** the presence probe reads, or
+`read_frozen_manifest` will report every built board as stock and never drop.
 
 ## Edge cases
 
-- **`templates/` in the freeze list** → refuse (on-device-regenerated caches; see
-  above).
+- **`templates/` in the freeze list** → `manifest.validate_entries` refuses it
+  (on-device-regenerated caches).
 - **A frozen path also named in the deploy** → `drop_frozen` handles it; the two
   lists come from the same config key, so they can't disagree.
-- **Board has `freezer:` but stock firmware flashed** → those modules are now
-  *absent* on-device (dropped from staging) and import fails at boot. The drift
-  ledger's presence check catches this: no ledger / firmware name mismatch ⇒
-  refuse to drop, warn to flash `OUTHOUSE_` first.
+- **Board has `freezer:` but stock firmware flashed** → the `_frozen` marker is
+  absent, `read_frozen_manifest()` returns `None`, and `_apply_frozen` drops
+  nothing — the modules ship as source and import fine, with a printed nudge to
+  flash `OUTHOUSE_`. No broken boot. (This is the d1mini's current state.)
 - **Second board, same port/board, different freeze list** → each config carries
   its own `freezer:`; they build independent `out:` images. Fine, just more
   firmwares to track — a reason to keep the list identical across a fleet where
@@ -237,26 +259,29 @@ tools/freeze/
 
 ## Test plan
 
-- `manifest.render_manifest` and `paths.frozen_paths`: pure unit tests under
-  `tests/tools/` (AAA comments kept, per repo convention) — the config-list →
-  manifest-text mapping, the `templates/` refusal, empty/missing block.
-- `stage.drop_frozen`: unit test the staging removal against a fixture tree
-  (mirror the existing `keep_only_config` tests).
+- `manifest.render_manifest` + `validate_entries`, `paths.frozen_paths` +
+  `resolve_frozen_drop`, `stage.drop_frozen`, and `cli._apply_frozen` all have
+  unit tests under `tests/tools/` (AAA comments kept) — `tests/tools/ManifestTest.py`,
+  `FreezeConfigTest.py`, `StageTest.DropFrozenTest`, `CliTest.ApplyFrozenTest` (the
+  last uses a scripted `_FakeFrozenRemote`, mirroring the existing fakes).
+- `remote.read_frozen_manifest`: the untestable mpremote boundary, kept thin;
+  exercised by hand once an `OUTHOUSE_` build exists.
 - `build.py`: kept thin and mocked; the real esp-idf/make boundary is exercised
   by hand once per firmware, then the artifact is reused.
 
 ## Incremental order
 
-1. `manifest.render_manifest` + `paths.frozen_paths` + tests — pure logic, no
-   toolchain. Verifiable immediately.
-2. `stage.drop_frozen` + wire it into `deploy.py` beside `keep_only_config`, gated
-   on the config carrying a `freezer:` block. **Ship this with the MVP drift
-   contract (print + `OUTHOUSE_` prefix) — it's what makes a frozen board deploy
-   correctly.**
+1. ~~`manifest.render_manifest` + `paths.frozen_paths` + tests — pure logic, no
+   toolchain.~~ **(done)**
+2. ~~`stage.drop_frozen` + `remote.read_frozen_manifest` + `cli._apply_frozen`,
+   wired beside `keep_only_config`, gated on a `freezer:` block *and* the positive
+   `_frozen`-marker firmware probe. Ships membership-drift detection + the
+   `OUTHOUSE_` visible-flag contract.~~ **(done)**
 3. `build.py` + `cli.py` + `freeze.py`: the Dockerised esp32 build producing
-   `out:`. Manual verification on the d1mini (flash `OUTHOUSE_…`, deploy, confirm
-   the frozen modules import and the FS shrank).
-4. Drift ledger (hash frozen source at build, warn on deploy) — the robust tier,
-   shareable with an `--mpy` skip-unchanged optimisation later.
+   `out:` — and it **must freeze the `_frozen` marker module** so step 2's probe
+   sees the board as frozen. Manual verification on the d1mini (flash `OUTHOUSE_…`,
+   deploy, confirm the frozen modules import and the FS shrank).
+4. Content-drift ledger (hash frozen source at build, warn on deploy) — the robust
+   tier, shareable with an `--mpy` skip-unchanged optimisation later.
 5. rp2 builder (second container) if/when we want to freeze on the Pico 2.
 ```
