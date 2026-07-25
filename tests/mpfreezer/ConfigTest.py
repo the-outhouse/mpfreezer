@@ -77,6 +77,50 @@ class FreezerTest(unittest.TestCase):
         self.assertEqual(freeze_config.freezer({"freezer": "oops"}), {})
 
 
+class BuildSpecTest(unittest.TestCase):
+
+    _FULL = {
+        "freezer": {
+            "micropython_ref": "v1.28.0",
+            "port": "esp32",
+            "board": "ESP32_GENERIC",
+            "out": "micropython/1.28/OUTHOUSE.bin",
+            "freeze": ["microdot", "lib/net"],
+        }
+    }
+
+    def test_ReturnsTheBlockWhenComplete(self):
+        # Act
+        spec = freeze_config.build_spec(self._FULL)
+
+        # Assert
+        self.assertEqual(spec["board"], "ESP32_GENERIC")
+        self.assertEqual(spec["freeze"], ["microdot", "lib/net"])
+
+    def test_NoFreezerBlock_Raises(self):
+        # Act / Assert — an ordinary board has nothing to build
+        with self.assertRaises(ValueError):
+            freeze_config.build_spec({"id": "x"})
+
+    def test_MissingCoordinate_RaisesNamingIt(self):
+        # Arrange — drop the board key
+        block = {"freezer": dict(self._FULL["freezer"])}
+        del block["freezer"]["board"]
+
+        # Act / Assert — fail fast before the long build, naming the gap
+        with self.assertRaises(ValueError) as caught:
+            freeze_config.build_spec(block)
+        self.assertIn("board", str(caught.exception))
+
+    def test_EmptyFreezeList_Raises(self):
+        # Arrange
+        block = {"freezer": dict(self._FULL["freezer"], freeze=[])}
+
+        # Act / Assert
+        with self.assertRaises(ValueError):
+            freeze_config.build_spec(block)
+
+
 class FrozenPathsTest(unittest.TestCase):
 
     def test_ReturnsTheFreezeList_InOrder(self):

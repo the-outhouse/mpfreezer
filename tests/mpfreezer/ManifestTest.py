@@ -41,6 +41,47 @@ class RenderManifestTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             manifest.render_manifest("/src", [])
 
+    def test_ExtraFreezesFromAnotherBase_AreAppended(self):
+        # Arrange — the build appends the _frozen marker from the gen mount
+        # Act
+        text = manifest.render_manifest(
+            "/project/src", ["microdot"], extra=[("/project/gen", "_frozen.py")])
+
+        # Assert — both bases appear, marker last
+        self.assertIn("freeze('/project/src', 'microdot')", text)
+        self.assertIn("freeze('/project/gen', '_frozen.py')", text)
+        self.assertLess(text.index("microdot"), text.index("_frozen.py"))
+
+
+class MarkerSourceTest(unittest.TestCase):
+
+    def test_ListsEveryFrozenModule(self):
+        # Arrange
+        entries = ["microdot", "lib/yaml.py", "lib/net"]
+
+        # Act
+        text = manifest.marker_source(entries)
+
+        # Assert — a MODULES list the deploy probe reads back
+        self.assertIn("MODULES = [", text)
+        for entry in entries:
+            self.assertIn(repr(entry), text)
+
+    def test_IsValidPythonExposingMODULES(self):
+        # Arrange — exec it the way the board's import would surface MODULES
+        namespace = {}
+
+        # Act
+        exec(manifest.marker_source(["microdot", "lib/net"]), namespace)
+
+        # Assert — round-trips to exactly the frozen list
+        self.assertEqual(namespace["MODULES"], ["microdot", "lib/net"])
+
+    def test_RefusesUnfreezableEntry(self):
+        # Act / Assert — same validation as the manifest (no stale template cache)
+        with self.assertRaises(ValueError):
+            manifest.marker_source(["templates/foo_html.py"])
+
 
 class ValidateEntriesTest(unittest.TestCase):
 
