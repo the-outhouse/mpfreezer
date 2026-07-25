@@ -27,3 +27,28 @@ def freezer(config):
     """
     block = (config or {}).get("freezer")
     return block if isinstance(block, dict) else {}
+
+
+# Build coordinates a firmware build cannot proceed without. The `freeze:` payload
+# is checked separately (its own message) since an empty list is a distinct
+# mistake from a missing coordinate.
+_REQUIRED = ("micropython_ref", "port", "board", "out")
+
+
+def build_spec(config):
+    """Validate and return the `freezer:` block as a build spec.
+
+    Fails fast — before the (long) container build — naming any missing required
+    key or an empty `freeze:` list, so a half-written block is caught at the CLI
+    rather than deep inside make. Returns the block dict unchanged on success.
+    """
+    block = freezer(config)
+    if not block:
+        raise ValueError("config has no freezer: block to build from")
+    missing = [k for k in _REQUIRED if not block.get(k)]
+    if missing:
+        raise ValueError(
+            "freezer: block is missing required key(s): " + ", ".join(missing))
+    if not block.get("freeze"):
+        raise ValueError("freezer.freeze is empty — nothing to freeze")
+    return block
