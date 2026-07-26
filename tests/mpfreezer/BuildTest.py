@@ -20,6 +20,19 @@ class ArtifactNameTest(unittest.TestCase):
             build.artifact_name("nrf")
 
 
+class BaseManifestTest(unittest.TestCase):
+
+    def test_Esp32_IsThePortStockManifest(self):
+        # Act / Assert — the include target that keeps _boot.py (a filesystem)
+        self.assertEqual(
+            build.base_manifest("esp32"), "$(PORT_DIR)/boards/manifest.py")
+
+    def test_UnknownPort_Raises(self):
+        # Act / Assert — better to fail than freeze without the stock _boot.py
+        with self.assertRaises(build.FreezeBuildError):
+            build.base_manifest("rp2")
+
+
 class RenderBuildScriptTest(unittest.TestCase):
 
     def _script(self):

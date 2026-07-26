@@ -19,17 +19,21 @@ See docs/todos/freeze-tool.md.
 _TEMPLATES = "templates"
 
 
-def render_manifest(src_root, freeze_entries, extra=()):
+def render_manifest(src_root, freeze_entries, extra=(), includes=()):
     """Return manifest.py text freezing each entry (relative to *src_root*).
 
     *src_root* is the absolute path of the deployed `src/` (as seen by the build —
     inside the container that's the mounted source, not the host path);
-    *freeze_entries* is the `freezer.freeze` list. *extra* is an optional iterable
-    of ``(base, script)`` pairs freezing modules from another base — the build uses
-    it to bake in the generated `_frozen` marker (see marker_source). Raises
-    ValueError on an entry that can't be frozen (see validate_entries) rather than
-    emitting a manifest the build would choke on or, worse, one that silently bakes
-    in a stale template cache.
+    *freeze_entries* is the `freezer.freeze` list. *includes* is an optional
+    iterable of manifest paths to ``include()`` first — the build passes the port's
+    stock manifest (build.base_manifest) so our modules are *added to* everything
+    the stock firmware freezes, not swapped in for it; without it the port's
+    _boot.py is dropped and the board boots with no filesystem. *extra* is an
+    optional iterable of ``(base, script)`` pairs freezing modules from another
+    base — the build uses it to bake in the generated `_frozen` marker (see
+    marker_source). Raises ValueError on an entry that can't be frozen (see
+    validate_entries) rather than emitting a manifest the build would choke on or,
+    worse, one that silently bakes in a stale template cache.
     """
     validate_entries(freeze_entries)
     lines = [
@@ -37,6 +41,10 @@ def render_manifest(src_root, freeze_entries, extra=()):
         "# Regenerate: ./freeze.py --config <env>",
         "",
     ]
+    # include()s come first: the stock manifest establishes the base frozen set
+    # (_boot.py et al.) before we freeze our own modules on top of it.
+    for path in includes:
+        lines.append("include({!r})".format(path))
     for entry in freeze_entries:
         lines.append("freeze({!r}, {!r})".format(src_root, entry))
     for base, script in extra:

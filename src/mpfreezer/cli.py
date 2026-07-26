@@ -68,6 +68,9 @@ def main(env, manifest_only, out_override, device, runtime):
         # already validated it) — pinned per board in the config alongside
         # micropython_ref, since the two must stay compatible.
         image = spec["image"]
+        # The stock port manifest our generated one include()s, so the firmware
+        # keeps _boot.py et al. (a filesystem) rather than only our modules.
+        base = build_mod.base_manifest(port)
         script = build_mod.render_build_script(
             port, spec["board"], spec["micropython_ref"], out_basename)
         # --manifest-only still resolves the runtime so the printed command is the
@@ -78,7 +81,7 @@ def main(env, manifest_only, out_override, device, runtime):
 
     work = tempfile.mkdtemp(prefix="pico-freeze-")
     try:
-        gen = _write_gen(work, entries, script)
+        gen = _write_gen(work, entries, script, base)
         argv = build_mod.container_argv(
             runtime, image, _SRC, gen, os.path.dirname(out_path))
 
@@ -100,19 +103,22 @@ def main(env, manifest_only, out_override, device, runtime):
         shutil.rmtree(work, ignore_errors=True)
 
 
-def _write_gen(work, entries, script):
+def _write_gen(work, entries, script, base_manifest):
     """Write manifest.py, the _frozen marker, and build.sh into a gen/ dir.
 
     Returns the gen dir path. The manifest freezes from the *container* mount
     points (build.CONTAINER_SRC / CONTAINER_GEN), not host paths, so the frozen
-    module paths are identical no matter where the repo lives.
+    module paths are identical no matter where the repo lives. *base_manifest* is
+    the stock port manifest include()d first, so the firmware keeps the port's
+    default frozen set (crucially _boot.py) and our modules add to it.
     """
     gen = os.path.join(work, "gen")
     os.makedirs(gen)
     _write(os.path.join(gen, _MARKER), manifest_mod.marker_source(entries))
     manifest = manifest_mod.render_manifest(
         build_mod.CONTAINER_SRC, entries,
-        extra=[(build_mod.CONTAINER_GEN, _MARKER)])
+        extra=[(build_mod.CONTAINER_GEN, _MARKER)],
+        includes=[base_manifest])
     _write(os.path.join(gen, "manifest.py"), manifest)
     _write(os.path.join(gen, "build.sh"), script)
     return gen

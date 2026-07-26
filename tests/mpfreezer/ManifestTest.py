@@ -41,6 +41,23 @@ class RenderManifestTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             manifest.render_manifest("/src", [])
 
+    def test_IncludesComeBeforeFreezes(self):
+        # Arrange — the build include()s the stock port manifest so _boot.py
+        # (a filesystem) survives; our modules must be added *after* it
+        # Act
+        text = manifest.render_manifest(
+            "/project/src", ["microdot"],
+            includes=["$(PORT_DIR)/boards/manifest.py"])
+
+        # Assert — an include() line, emitted ahead of our freeze()s
+        self.assertIn("include('$(PORT_DIR)/boards/manifest.py')", text)
+        self.assertLess(text.index("include("), text.index("freeze("))
+
+    def test_NoIncludes_EmitsNoIncludeLine(self):
+        # Act / Assert — the default stays freeze-only (back-compatible)
+        text = manifest.render_manifest("/src", ["microdot"])
+        self.assertNotIn("include(", text)
+
     def test_ExtraFreezesFromAnotherBase_AreAppended(self):
         # Arrange — the build appends the _frozen marker from the gen mount
         # Act

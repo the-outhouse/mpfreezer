@@ -36,6 +36,19 @@ _ARTIFACT = {
     "rp2": "firmware.uf2",
 }
 
+# The port's stock frozen manifest — the file make would use as FROZEN_MANIFEST if
+# we didn't override it. Our generated manifest include()s this so the firmware
+# keeps everything the stock build freezes and *adds* our modules on top, rather
+# than replacing the lot. This is load-bearing: the esp32 stock manifest freezes
+# _boot.py / inisetup.py / flashbdev.py, which mount and (on first boot) format the
+# filesystem — drop them and the board boots with no writable VFS, so a deploy's
+# `cp . :` fails with "No such device" (ENODEV). The value is a manifest string
+# using the $(PORT_DIR) build variable, so it resolves wherever the checkout lives.
+# (esp32 default confirmed in ports/esp32/CMakeLists.txt: boards/manifest.py.)
+_BASE_MANIFEST = {
+    "esp32": "$(PORT_DIR)/boards/manifest.py",
+}
+
 
 class FreezeBuildError(RuntimeError):
     """The container build failed or a port/image isn't supported."""
@@ -69,6 +82,20 @@ def artifact_name(port):
         return _ARTIFACT[port]
     except KeyError:
         raise FreezeBuildError("no known build artifact for port {!r}".format(port))
+
+
+def base_manifest(port):
+    """The stock port manifest our generated manifest must include() (see _BASE_MANIFEST).
+
+    Raises for a port we have no base for — better than emitting a manifest that
+    silently drops the port's _boot.py and leaves the board with no filesystem.
+    """
+    try:
+        return _BASE_MANIFEST[port]
+    except KeyError:
+        raise FreezeBuildError(
+            "no base manifest known for port {!r} — freezing without the stock "
+            "manifest would drop _boot.py and leave no writable filesystem".format(port))
 
 
 def render_build_script(port, board, micropython_ref, out_basename):
