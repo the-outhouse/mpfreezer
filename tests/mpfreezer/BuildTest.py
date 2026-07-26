@@ -4,18 +4,6 @@ from unittest import mock
 from tools.freeze import build
 
 
-class DefaultImageTest(unittest.TestCase):
-
-    def test_Esp32_HasAnImage(self):
-        # Act / Assert — the d1mini's port is wired
-        self.assertTrue(build.default_image("esp32").startswith("espressif/idf"))
-
-    def test_UnsupportedPort_Raises(self):
-        # Act / Assert — rp2 needs a different toolchain, not silently mis-built
-        with self.assertRaises(build.FreezeBuildError):
-            build.default_image("rp2")
-
-
 class ArtifactNameTest(unittest.TestCase):
 
     def test_Esp32_IsFirmwareBin(self):

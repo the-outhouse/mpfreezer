@@ -30,19 +30,6 @@ CONTAINER_GEN = "/project/gen"      # generated manifest.py + _frozen.py + build
 CONTAINER_OUT = "/project/out"      # output dir (rw) — the .bin lands here
 CONTAINER_MPY = "/project/micropython"  # MicroPython checkout (container-only)
 
-# esp-idf image per port. Pinned to the IDF release MicroPython v1.28 builds
-# against; bump alongside micropython_ref. rp2 needs a different toolchain
-# (pico-sdk + arm-none-eabi-gcc, no esp-idf) and isn't wired yet.
-#
-# Images are **fully qualified** (registry host + repo + tag) so the build works
-# regardless of the host's unqualified-search registry config — under podman a
-# bare "espressif/idf:v5.2.3" only resolves if the operator has set up
-# unqualified-search registries, which we don't require either way. A board can
-# override this per-build with an `image:` key in its freezer: block (see cli.py).
-_DEFAULT_IMAGE = {
-    "esp32": "docker.io/espressif/idf:v5.2.3",
-}
-
 # The flashable artifact each port drops under ports/<port>/build-<board>/.
 _ARTIFACT = {
     "esp32": "firmware.bin",
@@ -74,17 +61,6 @@ def container_runtime(explicit=None):
     raise FreezeBuildError(
         "no container runtime found — install podman or docker, or set "
         "$FREEZE_RUNTIME to the one to use.")
-
-
-def default_image(port):
-    """The container image for *port*, or raise if the port isn't supported."""
-    try:
-        return _DEFAULT_IMAGE[port]
-    except KeyError:
-        raise FreezeBuildError(
-            "no build image wired for port {!r} (have: {}). rp2 needs a "
-            "pico-sdk/arm-gcc image, not esp-idf — see docs/todos/freeze-tool.md".format(
-                port, ", ".join(sorted(_DEFAULT_IMAGE))))
 
 
 def artifact_name(port):

@@ -31,8 +31,12 @@ def freezer(config):
 
 # Build coordinates a firmware build cannot proceed without. The `freeze:` payload
 # is checked separately (its own message) since an empty list is a distinct
-# mistake from a missing coordinate.
-_REQUIRED = ("micropython_ref", "port", "board", "out")
+# mistake from a missing coordinate. `image` lives here (not a default in build.py)
+# because the right esp-idf version is tied to `micropython_ref` — a board that
+# bumps one has to bump the other — so both belong together in the board's config.
+# Use a fully-qualified name (e.g. docker.io/espressif/idf:v5.5.1) so it resolves
+# without depending on the host's unqualified-search registry config.
+_REQUIRED = ("micropython_ref", "port", "board", "image", "out")
 
 
 def build_spec(config):

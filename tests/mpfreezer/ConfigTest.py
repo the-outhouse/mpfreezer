@@ -84,6 +84,7 @@ class BuildSpecTest(unittest.TestCase):
             "micropython_ref": "v1.28.0",
             "port": "esp32",
             "board": "ESP32_GENERIC",
+            "image": "docker.io/espressif/idf:v5.5.1",
             "out": "micropython/1.28/OUTHOUSE.bin",
             "freeze": ["microdot", "lib/net"],
         }
@@ -95,7 +96,19 @@ class BuildSpecTest(unittest.TestCase):
 
         # Assert
         self.assertEqual(spec["board"], "ESP32_GENERIC")
+        self.assertEqual(spec["image"], "docker.io/espressif/idf:v5.5.1")
         self.assertEqual(spec["freeze"], ["microdot", "lib/net"])
+
+    def test_MissingImage_RaisesNamingIt(self):
+        # Arrange — the esp-idf image is a required coordinate (config-pinned,
+        # tied to micropython_ref), so a block without it must fail fast
+        block = {"freezer": dict(self._FULL["freezer"])}
+        del block["freezer"]["image"]
+
+        # Act / Assert
+        with self.assertRaises(ValueError) as caught:
+            freeze_config.build_spec(block)
+        self.assertIn("image", str(caught.exception))
 
     def test_NoFreezerBlock_Raises(self):
         # Act / Assert — an ordinary board has nothing to build

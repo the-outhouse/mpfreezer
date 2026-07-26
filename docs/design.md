@@ -9,7 +9,7 @@ them from staging behind that marker probe. All pure logic is under `tests/tools
 hardware:** the container build (`build.run`) and the flash offset haven't been
 run against a board yet. rp2 and the content-drift ledger are not built.
 **Area:** `freeze.py` + `tools/freeze/`; reads `src/configs/<env>.yaml`'s `freezer:` block; `tools/deploy/{stage,remote,cli}.py`
-**Prereq for a real build:** a container runtime (podman or docker) + the esp-idf image (`docker.io/espressif/idf:v5.2.3`). The image name is **fully qualified** (registry host included) so it works without relying on the host's unqualified-search registry config — under podman a bare `espressif/idf:v5.2.3` only resolves if you've set up unqualified-search registries yourself, which this tool doesn't assume. The default lives in `build._DEFAULT_IMAGE`; a board can pin its own with an `image:` key in its `freezer:` block. Content-drift ledger wants the same per-file hashing `--mpy` would benefit from.
+**Prereq for a real build:** a container runtime (podman or docker) + the esp-idf image named by the board's config. The image is a **required** `freezer:` coordinate (`image:`), pinned per board alongside `micropython_ref` because the two must be compatible — MicroPython v1.28.0's esp32 port needs esp-idf 5.3–5.5.1 and errors out on 5.2.x. Give a **fully-qualified** name (e.g. `docker.io/espressif/idf:v5.5.1`) so it resolves without relying on the host's unqualified-search registry config — under podman a bare `espressif/idf:...` only resolves if you've set up unqualified-search registries yourself, which this tool doesn't assume. Content-drift ledger wants the same per-file hashing `--mpy` would benefit from.
 
 ## Motivation
 
@@ -42,6 +42,7 @@ freezer:
   micropython_ref: v1.28.0          # git tag/branch of micropython to build
   port: esp32                       # ports/<port>
   board: ESP32_GENERIC              # BOARD=<board>
+  image: docker.io/espressif/idf:v5.5.1  # esp-idf image; must suit micropython_ref
   out: micropython/1.28/OUTHOUSE_ESP32_GENERIC-v1.28.0.bin
   freeze:
     - microdot
@@ -57,6 +58,10 @@ The keys split into **build coordinates** and **payload**:
   target — the git tag to check out, `ports/<port>`, and `BOARD=<board>`. They're
   the same three facts a stock firmware download's filename encodes, made explicit
   because the tool *compiles* rather than downloads (see below).
+- `image` is the fully-qualified container image the build runs in, pinned here
+  alongside `micropython_ref` because the two must be compatible (v1.28.0 needs
+  esp-idf 5.3–5.5.1). Qualifying it (registry host included) sidesteps podman's
+  unqualified-search requirement.
 - `out:` is where the built `.bin` lands, alongside the stock firmware in
   `micropython/`. The `OUTHOUSE_` filename prefix is deliberate: it's the only
   on-shelf signal that a board is running custom firmware rather than the vanilla
