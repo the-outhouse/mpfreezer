@@ -33,8 +33,14 @@ CONTAINER_MPY = "/project/micropython"  # MicroPython checkout (container-only)
 # esp-idf image per port. Pinned to the IDF release MicroPython v1.28 builds
 # against; bump alongside micropython_ref. rp2 needs a different toolchain
 # (pico-sdk + arm-none-eabi-gcc, no esp-idf) and isn't wired yet.
+#
+# Images are **fully qualified** (registry host + repo + tag) so the build works
+# regardless of the host's unqualified-search registry config — under podman a
+# bare "espressif/idf:v5.2.3" only resolves if the operator has set up
+# unqualified-search registries, which we don't require either way. A board can
+# override this per-build with an `image:` key in its freezer: block (see cli.py).
 _DEFAULT_IMAGE = {
-    "esp32": "espressif/idf:v5.2.3",
+    "esp32": "docker.io/espressif/idf:v5.2.3",
 }
 
 # The flashable artifact each port drops under ports/<port>/build-<board>/.

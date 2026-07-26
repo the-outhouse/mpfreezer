@@ -64,7 +64,11 @@ def main(env, manifest_only, out_override, device, runtime):
     out_basename = os.path.basename(out_path)
 
     try:
-        image = build_mod.default_image(port)
+        # A board may pin its own fully-qualified image in the freezer: block
+        # (e.g. docker.io/espressif/idf:v5.2.3); otherwise fall back to the port
+        # default. Qualified names work without relying on the host's
+        # unqualified-search registry config.
+        image = spec.get("image") or build_mod.default_image(port)
         script = build_mod.render_build_script(
             port, spec["board"], spec["micropython_ref"], out_basename)
         # --manifest-only still resolves the runtime so the printed command is the

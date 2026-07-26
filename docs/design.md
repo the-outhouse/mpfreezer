@@ -9,7 +9,7 @@ them from staging behind that marker probe. All pure logic is under `tests/tools
 hardware:** the container build (`build.run`) and the flash offset haven't been
 run against a board yet. rp2 and the content-drift ledger are not built.
 **Area:** `freeze.py` + `tools/freeze/`; reads `src/configs/<env>.yaml`'s `freezer:` block; `tools/deploy/{stage,remote,cli}.py`
-**Prereq for a real build:** a container runtime (podman or docker) + the esp-idf image (`espressif/idf:v5.2.3`). Content-drift ledger wants the same per-file hashing `--mpy` would benefit from.
+**Prereq for a real build:** a container runtime (podman or docker) + the esp-idf image (`docker.io/espressif/idf:v5.2.3`). The image name is **fully qualified** (registry host included) so it works without relying on the host's unqualified-search registry config — under podman a bare `espressif/idf:v5.2.3` only resolves if you've set up unqualified-search registries yourself, which this tool doesn't assume. The default lives in `build._DEFAULT_IMAGE`; a board can pin its own with an `image:` key in its `freezer:` block. Content-drift ledger wants the same per-file hashing `--mpy` would benefit from.
 
 ## Motivation
 
