@@ -64,11 +64,10 @@ def main(env, manifest_only, out_override, device, runtime):
     out_basename = os.path.basename(out_path)
 
     try:
-        # A board may pin its own fully-qualified image in the freezer: block
-        # (e.g. docker.io/espressif/idf:v5.2.3); otherwise fall back to the port
-        # default. Qualified names work without relying on the host's
-        # unqualified-search registry config.
-        image = spec.get("image") or build_mod.default_image(port)
+        # The container image is a required freezer coordinate (build_spec has
+        # already validated it) — pinned per board in the config alongside
+        # micropython_ref, since the two must stay compatible.
+        image = spec["image"]
         script = build_mod.render_build_script(
             port, spec["board"], spec["micropython_ref"], out_basename)
         # --manifest-only still resolves the runtime so the printed command is the
