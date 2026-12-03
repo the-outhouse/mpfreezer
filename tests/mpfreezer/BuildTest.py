@@ -1,36 +1,7 @@
 import unittest
 from unittest import mock
 
-from tools.freeze import build
-
-
-class ArtifactNameTest(unittest.TestCase):
-
-    def test_Esp32_IsFirmwareBin(self):
-        # Act / Assert
-        self.assertEqual(build.artifact_name("esp32"), "firmware.bin")
-
-    def test_Rp2_IsUf2(self):
-        # Act / Assert — the port map knows rp2's artifact even if the image doesn't
-        self.assertEqual(build.artifact_name("rp2"), "firmware.uf2")
-
-    def test_UnknownPort_Raises(self):
-        # Act / Assert
-        with self.assertRaises(build.FreezeBuildError):
-            build.artifact_name("nrf")
-
-
-class BaseManifestTest(unittest.TestCase):
-
-    def test_Esp32_IsThePortStockManifest(self):
-        # Act / Assert — the include target that keeps _boot.py (a filesystem)
-        self.assertEqual(
-            build.base_manifest("esp32"), "$(PORT_DIR)/boards/manifest.py")
-
-    def test_UnknownPort_Raises(self):
-        # Act / Assert — better to fail than freeze without the stock _boot.py
-        with self.assertRaises(build.FreezeBuildError):
-            build.base_manifest("rp2")
+from tools.freeze import build, ports
 
 
 class RenderBuildScriptTest(unittest.TestCase):
@@ -88,10 +59,32 @@ class RenderBuildScriptTest(unittest.TestCase):
         # Assert
         self.assertIn(expected, script)
 
+    def test_Esp32_SetsUpTheIdfEnvironmentFirst(self):
+        # Act
+        script = self._script()
+
+        # Assert
+        self.assertLess(script.index('. "$IDF_PATH/export.sh"'), script.index("git clone"))
+
+    def test_SubmodulesAreFetchedForTheBoard(self):
+        # Act / Assert — rp2's submodules target configures cmake for BOARD
+        self.assertIn("make BOARD=ESP32_GENERIC submodules", self._script())
+
+    def test_Rp2_HasNoIdfSetupAndCopiesTheUf2(self):
+        # Act
+        script = build.render_build_script("rp2", "RPI_PICO2_W", "v1.28.0", "pico.uf2")
+
+        # Assert
+        self.assertNotIn("IDF_PATH", script)
+        self.assertIn("cd " + build.CONTAINER_MPY + "/ports/rp2", script)
+        self.assertIn("make BOARD=RPI_PICO2_W submodules", script)
+        self.assertIn("cp build-RPI_PICO2_W/firmware.uf2 " + build.CONTAINER_OUT
+                      + "/pico.uf2", script)
+
     def test_UnsupportedPort_Raises(self):
         # Act / Assert
-        with self.assertRaises(build.FreezeBuildError):
-            build.render_build_script("rp2", "RPI_PICO2", "v1.28.0", "x.uf2")
+        with self.assertRaises(ports.PortError):
+            build.render_build_script("nrf", "PCA10040", "v1.28.0", "x.hex")
 
 
 class ContainerRuntimeTest(unittest.TestCase):

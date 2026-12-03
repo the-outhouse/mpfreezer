@@ -1,0 +1,172 @@
+"""What the build needs to know about each MicroPython port.
+
+    resolve_image(...)        -> the container image to build in, and how it was chosen
+    base_manifest_source(...) -> the manifest lines that include the stock frozen set
+    artifact(port)            -> the flashable file the port's build produces
+    setup(port)               -> shell lines the build script runs first
+
+The image choice and the per-port images follow mpbuild
+(https://github.com/mattytrentini/mpbuild, MIT), which knows which container
+each port builds in and reads the esp-idf version from the MicroPython tree
+itself. We read the same files, but fetched at the requested ref rather than from
+a local checkout, because our build clones MicroPython inside the container.
+
+`fetch(ref, path)` is the one network boundary: it returns the text of a file in
+the MicroPython repo at *ref*, or None if there's no such file. Everything else
+here is pure and unit-tested with a fake fetch.
+"""
+
+import json
+import re
+import urllib.error
+import urllib.request
+
+MICROPYTHON_REPO = "https://github.com/micropython/micropython"
+_RAW = "https://raw.githubusercontent.com/micropython/micropython/{ref}/{path}"
+
+_ESP_IDF_IMAGE = "docker.io/espressif/idf:{}"
+_ARM_IMAGE = "docker.io/micropython/build-micropython-arm:trixie"
+_RP2350_RISCV_IMAGE = "docker.io/micropython/build-micropython-rp2350riscv:latest"
+
+# artifact: what ports/<port>/build-*/ holds when the build is done.
+# setup: shell lines run before the build (esp32's image needs its IDF env).
+_PORTS = {
+    "esp32": {"artifact": "firmware.bin", "setup": ['. "$IDF_PATH/export.sh"']},
+    "rp2": {"artifact": "firmware.uf2", "setup": []},
+}
+
+# The port's own default manifest: what make uses when a board sets none
+# (esp32: ports/esp32/CMakeLists.txt; rp2: ports/rp2/CMakeLists.txt).
+_PORT_MANIFEST = "$(PORT_DIR)/boards/manifest.py"
+
+
+class PortError(RuntimeError):
+    """A port, board or ref the build doesn't know how to handle."""
+
+
+def _port(port):
+    try:
+        return _PORTS[port]
+    except KeyError:
+        raise PortError("unsupported port {!r} (supported: {})".format(
+            port, ", ".join(sorted(_PORTS))))
+
+
+def artifact(port):
+    """The flashable artifact filename the build produces for *port*."""
+    return _port(port)["artifact"]
+
+
+def setup(port):
+    """Shell lines the build script runs before building *port*."""
+    return list(_port(port)["setup"])
+
+
+def base_manifest_source(port, board, micropython_dir):
+    """Manifest lines including the stock frozen set for *board*, before ours.
+
+    A board that freezes its own extras points MICROPY_FROZEN_MANIFEST at
+    `boards/<BOARD>/manifest.py` (all 37 that do, at v1.29.0, e.g.
+    RPI_PICO2_W's networking bundle); every other board gets the port's
+    `boards/manifest.py`. Our FROZEN_MANIFEST replaces whichever it is, so we
+    include it ourselves. Including it is load-bearing: on esp32 it freezes
+    _boot.py, which mounts the filesystem.
+
+    The choice is made when the build runs, against the actual checkout at
+    *micropython_dir* (the container path): manifests are exec()d as Python,
+    so the generated manifest can check for the board's file itself.
+    """
+    _port(port)
+    board_manifest = "{}/ports/{}/boards/{}/manifest.py".format(
+        micropython_dir, port, board)
+    return [
+        "# The stock frozen set: the board's own manifest if it has one, else the port's.",
+        "import os",
+        "_board_manifest = {!r}".format(board_manifest),
+        "include(_board_manifest if os.path.exists(_board_manifest) else {!r})".format(
+            _PORT_MANIFEST),
+    ]
+
+
+def idf_from_lockfile(text):
+    """The esp-idf version pinned in a ports/esp32/lockfiles/dependencies.lock.*.
+
+    Only the top-level `idf:` component counts (two-space indent, directly under
+    `dependencies:`); other components list `- name: idf` with a version range.
+    """
+    match = re.search(r"^  idf:\n(?:    .*\n)*?    version:\s*'?([\d.]+)'?\s*$",
+                      text, re.MULTILINE)
+    return "v" + match.group(1) if match else None
+
+
+def idf_from_ci(text):
+    """IDF_NEWEST_VER from .github/workflows/ports_esp32.yml, or None."""
+    match = re.search(r"IDF_NEWEST_VER:\s*(?:&\w+\s+)?([\"']?)(v[\d.]+)\1", text)
+    return match.group(2) if match else None
+
+
+def mcu_from_board_json(text):
+    """The `mcu` from a board's board.json (esp32, esp32s3, ...), or None."""
+    try:
+        return json.loads(text).get("mcu") or None
+    except (ValueError, AttributeError):
+        return None
+
+
+def resolve_image(port, board, variant, ref, explicit, fetch=None):
+    """Return (image, how): the container image to build in, and how it was chosen.
+
+    An *explicit* image always wins. Otherwise esp32 reads the esp-idf version
+    MicroPython pins at *ref*: first the board's MCU lockfile, then the newest
+    version its CI builds with. rp2 uses MicroPython's ARM build image (or the
+    RISC-V one for the RP2350 RISCV variant). Raises PortError, saying to set
+    `image:`, when there's nothing to go on.
+    """
+    if explicit:
+        return explicit, "image: as given"
+    _port(port)
+    if port == "rp2":
+        if variant == "RISCV":
+            return _RP2350_RISCV_IMAGE, "the rp2 RISCV variant's build image"
+        return _ARM_IMAGE, "the rp2 build image"
+
+    fetch = fetch or fetch_from_github
+    board_json = fetch(ref, "ports/esp32/boards/{}/board.json".format(board))
+    if board_json is None:
+        raise PortError("no esp32 board {!r} at micropython {}".format(board, ref))
+    mcu = mcu_from_board_json(board_json)
+    if not mcu:
+        raise PortError("ports/esp32/boards/{}/board.json at {} names no mcu".format(
+            board, ref))
+
+    lockfile = "ports/esp32/lockfiles/dependencies.lock.{}".format(mcu)
+    version = idf_from_lockfile(fetch(ref, lockfile) or "")
+    if version:
+        return _ESP_IDF_IMAGE.format(version), "{} at {}".format(lockfile, ref)
+    workflow = ".github/workflows/ports_esp32.yml"
+    version = idf_from_ci(fetch(ref, workflow) or "")
+    if version:
+        return _ESP_IDF_IMAGE.format(version), "IDF_NEWEST_VER in {} at {}".format(
+            workflow, ref)
+    raise PortError(
+        "can't tell which esp-idf micropython {} needs (no {} or IDF_NEWEST_VER); "
+        "set image: to a fully-qualified esp-idf image".format(ref, lockfile))
+
+
+def fetch_from_github(ref, path, timeout=15):
+    """Return the text of *path* in the MicroPython repo at *ref*, or None on a 404.
+
+    Any other failure (no network, a server error) raises PortError rather than
+    returning None, so a flaky connection can't quietly pick the fallback.
+    """
+    url = _RAW.format(ref=ref, path=path)
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as response:
+            return response.read().decode("utf-8")
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None
+        raise PortError("fetching {}: HTTP {}".format(url, e.code))
+    except (urllib.error.URLError, OSError) as e:
+        raise PortError("fetching {}: {} (set image: to skip this lookup)".format(
+            url, getattr(e, "reason", e)))

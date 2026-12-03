@@ -24,13 +24,13 @@ import re
 
 import mpyaml
 
-# Build coordinates a firmware build cannot proceed without. `image` is required
-# for now because the right esp-idf version is tied to `micropython_ref` (a board
-# that bumps one has to bump the other); mpfreezer.md step 3 detects it from the
-# ref instead. Use a fully-qualified name (e.g. docker.io/espressif/idf:v5.5.1)
-# so it resolves without depending on the host's unqualified-search config.
-_REQUIRED = ("micropython_ref", "port", "board", "image", "out")
-_OPTIONAL = ("variant",)
+# Build coordinates a firmware build cannot proceed without. `image` is optional:
+# without it, ports.resolve_image picks the one the port and ref need (for esp32,
+# the esp-idf version MicroPython pins at that ref). Set it to override that;
+# use a fully-qualified name (e.g. docker.io/espressif/idf:v5.5.1) so it resolves
+# without depending on the host's unqualified-search config.
+_REQUIRED = ("micropython_ref", "port", "board", "out")
+_OPTIONAL = ("variant", "image")
 _PATHS = ("root", "out")
 _KNOWN = _REQUIRED + _OPTIONAL + _PATHS + ("freeze",)
 

@@ -19,7 +19,7 @@ See docs/todos/freeze-tool.md.
 _TEMPLATES = "templates"
 
 
-def render_manifest(src_root, freeze_entries, extra=(), includes=()):
+def render_manifest(src_root, freeze_entries, extra=(), includes=(), preamble=()):
     """Return manifest.py text freezing each entry (relative to *src_root*).
 
     *src_root* is the absolute path of the deployed `src/` (as seen by the build —
@@ -31,7 +31,9 @@ def render_manifest(src_root, freeze_entries, extra=(), includes=()):
     _boot.py is dropped and the board boots with no filesystem. *extra* is an
     optional iterable of ``(base, script)`` pairs freezing modules from another
     base — the build uses it to bake in the generated `_frozen` marker (see
-    marker_source). Raises ValueError on an entry that can't be frozen (see
+    marker_source). *preamble* is raw manifest lines emitted first, before the
+    include()s (the build passes ports.base_manifest_source, which picks the
+    board's or the port's stock manifest when the build runs). Raises ValueError on an entry that can't be frozen (see
     validate_entries) rather than emitting a manifest the build would choke on or,
     worse, one that silently bakes in a stale template cache.
     """
@@ -41,8 +43,9 @@ def render_manifest(src_root, freeze_entries, extra=(), includes=()):
         "# Regenerate: ./freeze.py --config <env>",
         "",
     ]
-    # include()s come first: the stock manifest establishes the base frozen set
+    # The stock manifest comes first: it establishes the base frozen set
     # (_boot.py et al.) before we freeze our own modules on top of it.
+    lines.extend(preamble)
     for path in includes:
         lines.append("include({!r})".format(path))
     for entry in freeze_entries:

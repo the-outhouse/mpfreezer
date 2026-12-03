@@ -6,7 +6,7 @@ from unittest import mock
 from click.testing import CliRunner
 
 import freeze as freeze_wrapper
-from tools.freeze import cli
+from tools.freeze import cli, ports
 
 _FULL = (
     "id: x\n"
@@ -91,6 +91,54 @@ class BuilderCliTest(unittest.TestCase):
         self.assertIn("freeze('/project/src', 'lib')", result.output)
         self.assertIn("-v {}:/project/src:ro".format(self.tmp), result.output)
         self.assertIn("-v {}:/project/out".format(self.tmp), result.output)
+
+    def test_Rp2WithoutImage_BuildsInTheArmImage(self):
+        # Act
+        result = self._run("--ref", "v1.28.0", "--port", "rp2", "--board", "RPI_PICO2_W",
+                           "--root", self.tmp, "--out", os.path.join(self.tmp, "p.uf2"),
+                           "--freeze", "lib")
+
+        # Assert
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("docker.io/micropython/build-micropython-arm:trixie bash", result.output)
+        self.assertIn("ports/rp2/boards/RPI_PICO2_W/manifest.py", result.output)
+        self.assertIn("cp build-RPI_PICO2_W/firmware.uf2", result.output)
+        self.assertIn("BOOTSEL", result.output)
+
+    def test_Esp32WithoutImage_LooksUpTheIdfVersionForTheRef(self):
+        # Arrange
+        files = {
+            "ports/esp32/boards/ESP32_GENERIC/board.json": '{"mcu": "esp32"}',
+            "ports/esp32/lockfiles/dependencies.lock.esp32":
+                "dependencies:\n  idf:\n    source:\n      type: idf\n    version: 5.5.1\n",
+        }
+        fetch = lambda ref, path, timeout=15: files.get(path)
+
+        # Act
+        with mock.patch("tools.freeze.ports.fetch_from_github", fetch):
+            result = self._run(*[a for a in _FLAGS if "espressif" not in a and a != "--image"],
+                               "--root", self.tmp, "--out", os.path.join(self.tmp, "x.bin"),
+                               "--freeze", "lib")
+
+        # Assert
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("docker.io/espressif/idf:v5.5.1 bash", result.output)
+        self.assertIn("dependencies.lock.esp32 at v1.28.0", result.output)
+
+    def test_LookupFailure_FailsReadably(self):
+        # Arrange
+        def offline(ref, path, timeout=15):
+            raise ports.PortError("fetching x: no network (set image: to skip this lookup)")
+
+        # Act
+        with mock.patch("tools.freeze.ports.fetch_from_github", offline):
+            result = self._run(*[a for a in _FLAGS if "espressif" not in a and a != "--image"],
+                               "--root", self.tmp, "--out", os.path.join(self.tmp, "x.bin"),
+                               "--freeze", "lib")
+
+        # Assert
+        self.assertEqual(result.exit_code, 1)
+        self.assertIn("set image:", result.output)
 
     def test_MissingKeys_FailNamingThem(self):
         # Act

@@ -28,6 +28,7 @@ import click
 from . import build as build_mod
 from . import config as freeze_config
 from . import manifest as manifest_mod
+from . import ports
 
 # Marker module baked into the firmware; deploy's read_frozen_manifest imports it.
 _MARKER = "_frozen.py"
@@ -89,27 +90,33 @@ def build_firmware(config_file=None, overrides=None, manifest_only=False,
     out_basename = os.path.basename(out_path)
 
     try:
-        # The stock port manifest our generated one include()s, so the firmware
+        # The stock manifest our generated one includes first, so the firmware
         # keeps _boot.py et al. (a filesystem) rather than only our modules.
-        base = build_mod.base_manifest(port)
+        base = ports.base_manifest_source(port, spec["board"], build_mod.CONTAINER_MPY)
         script = build_mod.render_build_script(
             port, spec["board"], spec["micropython_ref"], out_basename,
             variant=spec["variant"])
+        # An explicit image: wins; otherwise it's looked up for the ref (esp32
+        # reads the esp-idf version MicroPython pins; that needs the network).
+        image, image_how = ports.resolve_image(
+            port, spec["board"], spec["variant"], spec["micropython_ref"],
+            spec.get("image"))
         # --manifest-only still resolves the runtime so the printed command is the
         # real one; a missing runtime is worth surfacing before a real build too.
         runtime = build_mod.container_runtime(runtime)
-    except build_mod.FreezeBuildError as e:
+    except (build_mod.FreezeBuildError, ports.PortError) as e:
         raise click.ClickException(str(e))
 
     work = tempfile.mkdtemp(prefix="pico-freeze-")
     try:
         gen = _write_gen(work, entries, script, base)
         argv = build_mod.container_argv(
-            runtime, spec["image"], spec["root"], gen, os.path.dirname(out_path))
+            runtime, image, spec["root"], gen, os.path.dirname(out_path))
 
         board = spec["board"] + ("/" + spec["variant"] if spec["variant"] else "")
         click.echo("Freezing {} module(s) from {} ({}/{}): {}".format(
             len(entries), name, port, board, ", ".join(entries)))
+        click.echo("Building in {} ({}).".format(image, image_how))
 
         if manifest_only:
             _report(gen, argv, port, out_path)
@@ -132,7 +139,8 @@ def _write_gen(work, entries, script, base_manifest):
     Returns the gen dir path. The manifest freezes from the *container* mount
     points (build.CONTAINER_SRC / CONTAINER_GEN), not host paths, so the frozen
     module paths are identical no matter where the repo lives. *base_manifest* is
-    the stock port manifest include()d first, so the firmware keeps the port's
+    the manifest lines (ports.base_manifest_source) that include the stock
+    board or port manifest first, so the firmware keeps the port's
     default frozen set (crucially _boot.py) and our modules add to it.
     """
     gen = os.path.join(work, "gen")
@@ -141,7 +149,7 @@ def _write_gen(work, entries, script, base_manifest):
     manifest = manifest_mod.render_manifest(
         build_mod.CONTAINER_SRC, entries,
         extra=[(build_mod.CONTAINER_GEN, _MARKER)],
-        includes=[base_manifest])
+        preamble=base_manifest)
     _write(os.path.join(gen, "manifest.py"), manifest)
     _write(os.path.join(gen, "build.sh"), script)
     return gen

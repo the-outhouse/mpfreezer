@@ -296,6 +296,17 @@ class BuildSpecTest(unittest.TestCase):
         self.assertEqual(spec["freeze"], ["microdot", "lib/net"])
         self.assertIsNone(spec["variant"])
 
+    def test_ImageIsOptional(self):
+        # Arrange — ports.resolve_image picks one for the port and ref
+        spec = dict(self._FULL)
+        del spec["image"]
+
+        # Act
+        result = freeze_config.build_spec(spec)
+
+        # Assert
+        self.assertIsNone(result.get("image"))
+
     def test_KeepsAVariant(self):
         # Act
         spec = freeze_config.build_spec(dict(self._FULL, variant="SPIRAM"))
@@ -315,7 +326,7 @@ class BuildSpecTest(unittest.TestCase):
 
     def test_MissingCoordinate_RaisesNamingIt(self):
         # Act / Assert — fail fast before the long build, naming the gap
-        for key in ("micropython_ref", "port", "board", "image", "out"):
+        for key in ("micropython_ref", "port", "board", "out"):
             with self.subTest(key=key):
                 with self.assertRaises(ValueError) as caught:
                     freeze_config.build_spec(self._without(key))

@@ -1,15 +1,15 @@
 # Firmware freeze tool
 
-**Status:** built end-to-end (2026-07-26), esp32 only — `freeze.py` + `tools/freeze/`
+**Status:** built end-to-end (2026-07-26); esp32 and rp2 generated since 2026-12-03 (rp2 never built) — `freeze.py` + `tools/freeze/`
 (`manifest`, `config`, `paths`, `build`, `cli`) build a firmware freezing a board's
 `freezer:` modules **plus the `_frozen` presence marker**, and the deploy side
 (`stage.drop_frozen`, `remote.read_frozen_manifest`, `cli._apply_frozen`) strips
 them from staging behind that marker probe. All pure logic is under `tests/tools/`;
 `--manifest-only` runs the whole tier without a toolchain. **Unverified on real
 hardware:** the container build (`build.run`) and the flash offset haven't been
-run against a board yet. rp2 and the content-drift ledger are not built.
+run against a board yet. The content-drift ledger is not built.
 **Area:** `freeze.py` + `tools/freeze/`; reads `src/configs/<env>.yaml`'s `freezer:` block; `tools/deploy/{stage,remote,cli}.py`
-**Prereq for a real build:** a container runtime (podman or docker) + the esp-idf image named by the board's config. The image is a **required** `freezer:` coordinate (`image:`), pinned per board alongside `micropython_ref` because the two must be compatible — MicroPython v1.28.0's esp32 port needs esp-idf 5.3–5.5.1 and errors out on 5.2.x. Give a **fully-qualified** name (e.g. `docker.io/espressif/idf:v5.5.1`) so it resolves without relying on the host's unqualified-search registry config — under podman a bare `espressif/idf:...` only resolves if you've set up unqualified-search registries yourself, which this tool doesn't assume. Content-drift ledger wants the same per-file hashing `--mpy` would benefit from.
+**Prereq for a real build:** a container runtime (podman or docker) + the build image. `image:` is **optional** since 2026-12-03: `ports.resolve_image` reads the esp-idf version MicroPython pins at `micropython_ref` (the board MCU's lockfile, else CI's `IDF_NEWEST_VER`), because the two must be compatible — MicroPython v1.28.0's esp32 port needs esp-idf 5.3–5.5.1 and errors out on 5.2.x. Set `image:` to override. Give a **fully-qualified** name (e.g. `docker.io/espressif/idf:v5.5.1`) so it resolves without relying on the host's unqualified-search registry config — under podman a bare `espressif/idf:...` only resolves if you've set up unqualified-search registries yourself, which this tool doesn't assume. Content-drift ledger wants the same per-file hashing `--mpy` would benefit from.
 
 ## Motivation
 
@@ -277,7 +277,8 @@ tools/freeze/             # the generic builder (future mpfreezer); imports noth
   cli.py        # click orchestration: YAML file → gen manifest+marker+script → build
   config.py     # section_text() + load() (mpyaml) → resolve() (overrides, paths) → build_spec()
   manifest.py   # render_manifest() + marker_source() + validate_entries() — pure
-  build.py      # THIN shell: pure command/script/argv/artifact assembly + run() boundary
+  ports.py      # port table, board-or-port base manifest, image resolution (fetch_from_github is its boundary)
+  build.py      # THIN shell: pure command/script/argv assembly + run() boundary
 tools/frozen/             # deploy's side; imports nothing from freeze
   config.py     # load() — reads the board config for the declared freeze: list
   paths.py      # frozen_paths() + resolve_frozen_drop() — deploy staging's drop decision

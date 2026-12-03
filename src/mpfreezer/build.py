@@ -16,6 +16,8 @@ import os
 import shutil
 import subprocess
 
+from . import ports
+
 # Container runtimes this tool can drive, in auto-detect preference order. podman
 # and docker are drop-in for the run / -v / --rm subset used here, so either
 # works; podman is tried first (rootless, and what this project is developed
@@ -29,26 +31,6 @@ CONTAINER_SRC = "/project/src"      # repo src/ (ro) — base for freezer.freeze
 CONTAINER_GEN = "/project/gen"      # generated manifest.py + _frozen.py + build.sh (ro)
 CONTAINER_OUT = "/project/out"      # output dir (rw) — the .bin lands here
 CONTAINER_MPY = "/project/micropython"  # MicroPython checkout (container-only)
-
-# The flashable artifact each port drops under ports/<port>/build-<board>/.
-_ARTIFACT = {
-    "esp32": "firmware.bin",
-    "rp2": "firmware.uf2",
-}
-
-# The port's stock frozen manifest — the file make would use as FROZEN_MANIFEST if
-# we didn't override it. Our generated manifest include()s this so the firmware
-# keeps everything the stock build freezes and *adds* our modules on top, rather
-# than replacing the lot. This is load-bearing: the esp32 stock manifest freezes
-# _boot.py / inisetup.py / flashbdev.py, which mount and (on first boot) format the
-# filesystem — drop them and the board boots with no writable VFS, so a deploy's
-# `cp . :` fails with "No such device" (ENODEV). The value is a manifest string
-# using the $(PORT_DIR) build variable, so it resolves wherever the checkout lives.
-# (esp32 default confirmed in ports/esp32/CMakeLists.txt: boards/manifest.py.)
-_BASE_MANIFEST = {
-    "esp32": "$(PORT_DIR)/boards/manifest.py",
-}
-
 
 class FreezeBuildError(RuntimeError):
     """The container build failed or a port/image isn't supported."""
@@ -76,60 +58,35 @@ def container_runtime(explicit=None):
         "$FREEZE_RUNTIME to the one to use.")
 
 
-def artifact_name(port):
-    """The flashable artifact filename the build produces for *port*."""
-    try:
-        return _ARTIFACT[port]
-    except KeyError:
-        raise FreezeBuildError("no known build artifact for port {!r}".format(port))
-
-
-def base_manifest(port):
-    """The stock port manifest our generated manifest must include() (see _BASE_MANIFEST).
-
-    Raises for a port we have no base for — better than emitting a manifest that
-    silently drops the port's _boot.py and leaves the board with no filesystem.
-    """
-    try:
-        return _BASE_MANIFEST[port]
-    except KeyError:
-        raise FreezeBuildError(
-            "no base manifest known for port {!r} — freezing without the stock "
-            "manifest would drop _boot.py and leave no writable filesystem".format(port))
-
-
 def render_build_script(port, board, micropython_ref, out_basename, variant=None):
     """Return the bash script (pure text) the container runs to build the image.
 
-    Clones MicroPython at *micropython_ref*, builds mpy-cross and the port with
-    the generated FROZEN_MANIFEST, then copies the flashable artifact to the
-    mounted output dir under *out_basename* (the exact `out:` filename, so no
-    host-side rename is needed). *variant* adds BOARD_VARIANT=, which also moves
-    the build dir to build-<board>-<variant> (ports/<port>/Makefile: `BUILD ?=
-    build-$(BOARD)-$(BOARD_VARIANT)`). Only esp32 is wired today.
+    Clones MicroPython at *micropython_ref*, builds mpy-cross, fetches the
+    port's submodules for *board*, builds the port with the generated
+    FROZEN_MANIFEST, then copies the flashable artifact to the mounted output
+    dir under *out_basename* (the exact `out:` filename, so no host-side rename
+    is needed). *variant* adds BOARD_VARIANT=, which also moves the build dir
+    to build-<board>-<variant> (ports/<port>/Makefile: `BUILD ?=
+    build-$(BOARD)-$(BOARD_VARIANT)`). Raises ports.PortError for a port the
+    table doesn't know.
     """
-    if port != "esp32":
-        raise FreezeBuildError(
-            "render_build_script only supports esp32 so far, got {!r}".format(port))
-    artifact = artifact_name(port)
-    variant_arg = " BOARD_VARIANT={}".format(variant) if variant else ""
+    artifact = ports.artifact(port)
+    board_args = "BOARD={}".format(board)
+    if variant:
+        board_args += " BOARD_VARIANT={}".format(variant)
     build_dir = "build-{}-{}".format(board, variant) if variant else "build-" + board
-    return (
-        "#!/usr/bin/env bash\n"
-        "set -euo pipefail\n"
-        ". \"$IDF_PATH/export.sh\"\n"
-        "git clone --depth 1 --branch {ref} "
-        "https://github.com/micropython/micropython {mpy}\n"
-        "make -C {mpy}/mpy-cross\n"
-        "cd {mpy}/ports/{port}\n"
-        "make submodules\n"
-        "make BOARD={board}{variant_arg} FROZEN_MANIFEST={gen}/manifest.py\n"
-        "cp {build_dir}/{artifact} {out}/{out_basename}\n"
-    ).format(
-        ref=micropython_ref, mpy=CONTAINER_MPY, port=port, board=board,
-        gen=CONTAINER_GEN, artifact=artifact, out=CONTAINER_OUT,
-        out_basename=out_basename, variant_arg=variant_arg, build_dir=build_dir,
-    )
+    lines = ["#!/usr/bin/env bash", "set -euo pipefail"]
+    lines += ports.setup(port)
+    lines += [
+        "git clone --depth 1 --branch {} {} {}".format(
+            micropython_ref, ports.MICROPYTHON_REPO, CONTAINER_MPY),
+        "make -C {}/mpy-cross".format(CONTAINER_MPY),
+        "cd {}/ports/{}".format(CONTAINER_MPY, port),
+        "make {} submodules".format(board_args),
+        "make {} FROZEN_MANIFEST={}/manifest.py".format(board_args, CONTAINER_GEN),
+        "cp {}/{} {}/{}".format(build_dir, artifact, CONTAINER_OUT, out_basename),
+    ]
+    return "\n".join(lines) + "\n"
 
 
 def container_argv(runtime, image, src_dir, gen_dir, out_dir,
