@@ -1,18 +1,22 @@
 """click entry point for the freeze tool — build a custom frozen firmware.
 
-Orchestrates: pick the board's env (--config, or auto-detect from a connected
-board) -> read + validate its freezer: block -> generate the manifest, the
-`_frozen` presence marker, and the build script -> run the containerised build ->
-drop the image at the config's `out:` path and print the flash command.
+Generic: knows nothing about boards, envs or deploy (that's the ./freeze.py
+wrapper's job). Given a YAML file with a root-level `freezer:` block it reads +
+validates the block -> generates the manifest, the `_frozen` presence marker,
+and the build script -> runs the containerised build -> drops the image at the
+block's `out:` path and prints the flash command. --manifest-only runs
+everything *except* the container build, so the whole tier is verifiable
+without a toolchain.
 
-The build never touches the board; --config is enough. --manifest-only runs
-everything *except* the container build (generate + print the manifest, script,
-docker argv, and flash hint), so the whole tier is verifiable without a toolchain.
+Paths: the `freeze:` entries are relative to --root, which defaults to the YAML
+file's directory. `out:` from the file is relative to the YAML file's directory;
+--out on the command line is relative to the current directory.
+
+This is the shape of the standalone mpfreezer package (docs/migration/mpfreezer.md),
+so nothing here may import tools.deploy or tools.frozen.
 
 Usage:
-    freeze --config d1mini            # build d1mini's frozen firmware
-    freeze                            # auto-detect the connected board's env
-    freeze --config d1mini --manifest-only   # generate + print; build nothing
+    python -m tools.freeze.cli some.yaml --root src --manifest-only
 """
 
 import os
@@ -24,49 +28,69 @@ import click
 from . import build as build_mod
 from . import config as freeze_config
 from . import manifest as manifest_mod
-from ..deploy import config as deploy_config
-from ..deploy.remote import Remote, MpremoteError
-
-# tools/freeze/cli.py -> repo root is two levels up.
-_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-_SRC = os.path.join(_REPO_ROOT, "src")
 
 # Marker module baked into the firmware; deploy's read_frozen_manifest imports it.
 _MARKER = "_frozen.py"
 
 
 @click.command()
-@click.option("--config", "env", default=None, metavar="NAME",
-              help="Board env whose freezer: block drives the build. If omitted, "
-                   "auto-detect from a connected board.")
+@click.argument("config_file", type=click.Path(exists=True, dir_okay=False))
+@click.option("--root", default=None, metavar="DIR",
+              help="Base the freeze: entries are relative to. Default: the "
+                   "YAML file's directory.")
+@click.option("--out", "out_override", default=None, metavar="PATH",
+              help="Write the built image here instead of the file's out: path.")
 @click.option("--manifest-only", is_flag=True,
               help="Generate and print the manifest, marker, build script, and "
-                   "docker command; build nothing (the dry-run analogue).")
-@click.option("--out", "out_override", default=None, metavar="PATH",
-              help="Write the built image here instead of the config's out: path.")
-@click.option("-d", "--device", default=None,
-              help="Serial port for --config auto-detect (else mpremote picks).")
+                   "container command; build nothing (the dry-run analogue).")
 @click.option("--runtime", default=None, metavar="NAME",
               help="Container runtime (podman/docker). Default: $FREEZE_RUNTIME, "
                    "else whichever is on PATH (podman preferred).")
-def main(env, manifest_only, out_override, device, runtime):
-    """Build a MicroPython firmware with a board's declared modules frozen in."""
-    env = _resolve_env(env, device)
-    config_path = deploy_config.config_path(_SRC, env)
+def main(config_file, root, out_override, manifest_only, runtime):
+    """Build a MicroPython firmware with CONFIG_FILE's freezer: modules frozen in."""
+    build_firmware(config_file, root=root, out=out_override,
+                   manifest_only=manifest_only, runtime=runtime)
+
+
+def resolve_paths(config_file, root, out_override, spec_out):
+    """Return the absolute (root, out_path) for a build.
+
+    *root* and *out_override* come from the command line, so are relative to the
+    current directory. Without them, root is the YAML file's directory and
+    *spec_out* (the file's `out:`) is relative to that directory too, so a file
+    means the same thing wherever the command is run from.
+    """
+    base = os.path.dirname(os.path.abspath(config_file))
+    root = os.path.abspath(root) if root else base
+    if out_override:
+        out_path = os.path.abspath(out_override)
+    else:
+        out_path = os.path.normpath(os.path.join(base, spec_out))
+    return root, out_path
+
+
+def build_firmware(config_file, root=None, out=None, manifest_only=False,
+                   runtime=None):
+    """Build (or with *manifest_only*, describe) the firmware CONFIG_FILE declares.
+
+    Raises click.ClickException with a readable message on a bad spec or a failed
+    build. See main() for what *root* and *out* mean.
+    """
+    name = os.path.basename(config_file)
     try:
-        spec = freeze_config.build_spec(freeze_config.load(config_path))
+        spec = freeze_config.build_spec(freeze_config.load(config_file))
     except ValueError as e:
-        raise click.ClickException("configs/{}.yaml: {}".format(env, e))
+        raise click.ClickException("{}: {}".format(name, e))
 
     port = spec["port"]
     entries = list(spec["freeze"])
-    out_path = out_override or os.path.join(_REPO_ROOT, spec["out"])
+    root, out_path = resolve_paths(config_file, root, out, spec["out"])
     out_basename = os.path.basename(out_path)
 
     try:
         # The container image is a required freezer coordinate (build_spec has
-        # already validated it) — pinned per board in the config alongside
-        # micropython_ref, since the two must stay compatible.
+        # already validated it), pinned alongside micropython_ref since the two
+        # must stay compatible.
         image = spec["image"]
         # The stock port manifest our generated one include()s, so the firmware
         # keeps _boot.py et al. (a filesystem) rather than only our modules.
@@ -83,10 +107,10 @@ def main(env, manifest_only, out_override, device, runtime):
     try:
         gen = _write_gen(work, entries, script, base)
         argv = build_mod.container_argv(
-            runtime, image, _SRC, gen, os.path.dirname(out_path))
+            runtime, image, root, gen, os.path.dirname(out_path))
 
-        click.echo("Freezing {} module(s) for {} ({}/{}): {}".format(
-            len(entries), env, port, spec["board"], ", ".join(entries)))
+        click.echo("Freezing {} module(s) from {} ({}/{}): {}".format(
+            len(entries), name, port, spec["board"], ", ".join(entries)))
 
         if manifest_only:
             _report(gen, argv, port, out_path)
@@ -97,7 +121,7 @@ def main(env, manifest_only, out_override, device, runtime):
             build_mod.run(argv, log=click.echo)
         except build_mod.FreezeBuildError as e:
             raise click.ClickException(str(e))
-        click.echo("Built {}".format(os.path.relpath(out_path, _REPO_ROOT)))
+        click.echo("Built {}".format(os.path.relpath(out_path)))
         click.echo("Flash it:  " + build_mod.flash_hint(port, out_path))
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -135,34 +159,6 @@ def _report(gen, argv, port, out_path):
     click.echo("\n----- after build, flash with -----")
     click.echo(build_mod.flash_hint(port, out_path))
     click.echo("\n--manifest-only: generated the above, built nothing.")
-
-
-def _resolve_env(env, device):
-    """Return the env to build: *env* if given (must exist), else auto-detect.
-
-    Auto-detect reads a connected board's unique id and matches it to a config the
-    same way deploy does — a convenience, so a build with no --config still works
-    when the target board is plugged in. With neither, fail with guidance.
-    """
-    if env:
-        if not os.path.exists(deploy_config.config_path(_SRC, env)):
-            raise click.ClickException(
-                "no configs/{}.yaml (available: {})".format(
-                    env, ", ".join(e for e, _ in deploy_config.list_envs(_SRC))))
-        return env
-
-    try:
-        board_id = Remote(device).read_unique_id()
-    except MpremoteError as e:
-        raise click.ClickException(
-            "no --config and could not auto-detect a board ({}). Pass --config "
-            "NAME to build without a board attached.".format(e))
-    match = deploy_config.find_env_for_board(_SRC, board_id)
-    if not match:
-        raise click.ClickException(
-            "board {} matches no config — pass --config NAME.".format(board_id))
-    click.echo("Auto-detected board {} -> configs/{}.yaml.".format(board_id, match))
-    return match
 
 
 def _write(path, text):

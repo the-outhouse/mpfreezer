@@ -143,7 +143,7 @@ board runs the filesystem version while the frozen one is dead weight in flash. 
 board flashed with `OUTHOUSE_…` firmware must therefore be deployed with the
 frozen paths **removed from the tree** — `stage.drop_frozen` (sibling to
 `keep_only_config`) does exactly that, reading the src-relative list from
-`freeze.paths.frozen_paths(config)`.
+`frozen.paths.frozen_paths(config)`.
 
 But dropping must never outrun the firmware. Strip `lib/yaml.py` from a board that
 *isn't* actually running frozen firmware and it can no longer import it — a bricked
@@ -216,7 +216,7 @@ config already pins.
 ## CLI surface (click, mirrors deploy.py)
 
 ```
-freeze [OPTIONS]                       # ./freeze.py
+./freeze.py [OPTIONS]                  # the board-aware wrapper
       --config NAME     Board env whose freezer: block drives the build (else
                         auto-detect from a connected board, like deploy)
       --manifest-only   Generate + print the manifest, the _frozen marker, the
@@ -225,7 +225,17 @@ freeze [OPTIONS]                       # ./freeze.py
   -d, --device PATH     Serial port for --config auto-detect (else mpremote picks)
       --runtime NAME    Container runtime (podman/docker); default $FREEZE_RUNTIME
                         then whichever is on PATH (podman preferred)
+
+python -m tools.freeze.cli CONFIG_FILE [OPTIONS]   # the generic builder underneath
+      --root DIR        Base for the freeze: entries (default: the YAML's directory)
+      --out PATH        Override out: (from the file, out: is relative to the YAML)
+      --manifest-only / --runtime NAME   as above
 ```
+
+The wrapper resolves the env, then calls `tools.freeze.cli.build_firmware` with
+`root=src/` and `out:` resolved against the repo root. The builder itself knows
+no envs, boards or deploy (docs/migration/mpfreezer.md step 1); `FrozenTest.NoCycleTest`
+guards that.
 
 Deliberately **not** a flasher: emit the `.bin` to `out:` and print the flash
 command (`build.flash_hint`: `esptool.py … write_flash` for esp32, a BOOTSEL copy
@@ -252,13 +262,15 @@ and — on an **SELinux-enforcing** host — rootless podman bind mounts may nee
 All shipped (esp32):
 
 ```
-freeze.py                 # repo-root entry point (like deploy.py)
-tools/freeze/
-  cli.py        # click orchestration: resolve config → gen manifest+marker+script → build
+freeze.py                 # repo-root, board-aware wrapper: env resolution, src/ root, repo-relative out:
+tools/freeze/             # the generic builder (future mpfreezer); imports nothing from deploy/frozen
+  cli.py        # click orchestration: YAML file → gen manifest+marker+script → build
   config.py     # load() + freezer() + build_spec() (validated build coordinates)
   manifest.py   # render_manifest() + marker_source() + validate_entries() — pure
-  paths.py      # frozen_paths() + resolve_frozen_drop() — shared with deploy staging
   build.py      # THIN shell: pure command/script/argv/artifact assembly + run() boundary
+tools/frozen/             # deploy's side; imports nothing from freeze
+  config.py     # load() — reads the board config for the declared freeze: list
+  paths.py      # frozen_paths() + resolve_frozen_drop() — deploy staging's drop decision
 ```
 
 `tools/freeze/` sits outside `src/` like `tools/deploy/`, so it never deploys. The
