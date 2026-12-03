@@ -65,6 +65,29 @@ class RenderBuildScriptTest(unittest.TestCase):
             "cp build-ESP32_GENERIC/firmware.bin " + build.CONTAINER_OUT
             + "/OUTHOUSE.bin", self._script())
 
+    def test_NoVariant_PassesNoBoardVariant(self):
+        # Act / Assert
+        self.assertNotIn("BOARD_VARIANT", self._script())
+
+    def test_Variant_IsPassedToMake(self):
+        # Act
+        script = build.render_build_script(
+            "esp32", "ESP32_GENERIC", "v1.28.0", "OUTHOUSE.bin", variant="SPIRAM")
+
+        # Assert
+        self.assertIn("make BOARD=ESP32_GENERIC BOARD_VARIANT=SPIRAM FROZEN_MANIFEST=", script)
+
+    def test_Variant_CopiesFromTheVariantBuildDir(self):
+        # Arrange — ports/esp32/Makefile: BUILD ?= build-$(BOARD)-$(BOARD_VARIANT)
+        expected = "cp build-ESP32_GENERIC-SPIRAM/firmware.bin " + build.CONTAINER_OUT
+
+        # Act
+        script = build.render_build_script(
+            "esp32", "ESP32_GENERIC", "v1.28.0", "OUTHOUSE.bin", variant="SPIRAM")
+
+        # Assert
+        self.assertIn(expected, script)
+
     def test_UnsupportedPort_Raises(self):
         # Act / Assert
         with self.assertRaises(build.FreezeBuildError):

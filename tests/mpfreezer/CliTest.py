@@ -1,57 +1,115 @@
 import os
 import tempfile
 import unittest
+from unittest import mock
+
+from click.testing import CliRunner
 
 import freeze as freeze_wrapper
-from tools.freeze.cli import resolve_paths
+from tools.freeze import cli
+
+_FULL = (
+    "id: x\n"
+    "freezer:\n"
+    "  micropython_ref: v1.28.0\n"
+    "  port: esp32\n"
+    "  board: ESP32_GENERIC\n"
+    "  image: docker.io/espressif/idf:v5.5.1\n"
+    "  root: ../src\n"
+    "  out: fw/x.bin\n"
+    "  freeze:\n"
+    "    - microdot\n"
+    "    - lib\n"
+    "other: 1\n"
+)
+
+_FLAGS = ["--ref", "v1.28.0", "--port", "esp32", "--board", "ESP32_GENERIC",
+          "--image", "docker.io/espressif/idf:v5.5.1"]
 
 
-class ResolvePathsTest(unittest.TestCase):
+@mock.patch("tools.freeze.build.container_runtime", lambda explicit=None: "podman")
+class BuilderCliTest(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="freeze-cli-test-")
-        self.config_file = os.path.join(self.tmp, "configs", "board.yaml")
+        self.configs = os.path.join(self.tmp, "configs")
+        os.makedirs(self.configs)
+        self.path = os.path.join(self.configs, "board.yaml")
+        with open(self.path, "w") as f:
+            f.write(_FULL)
 
-    def test_NoFlags_RootAndOutAreRelativeToTheYamlFile(self):
+    def _run(self, *args):
+        return CliRunner().invoke(cli.main, list(args) + ["--manifest-only"])
+
+    def test_FileOnly_FreezesItsListFromItsRoot(self):
+        # Act
+        result = self._run(self.path)
+
+        # Assert
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("freeze('/project/src', 'microdot')", result.output)
+        self.assertIn("-v {}:/project/src:ro".format(os.path.join(self.tmp, "src")),
+                      result.output)
+        self.assertIn("-v {}:/project/out".format(os.path.join(self.configs, "fw")),
+                      result.output)
+
+    def test_FreezeFlag_ReplacesTheFileList(self):
+        # Act
+        result = self._run(self.path, "--freeze", "lib/net")
+
+        # Assert
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("freeze('/project/src', 'lib/net')", result.output)
+        self.assertNotIn("'microdot'", result.output)
+
+    def test_RefFlag_OverridesTheFile(self):
+        # Act
+        result = self._run(self.path, "--ref", "v1.28.1")
+
+        # Assert
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("--branch v1.28.1", result.output)
+
+    def test_VariantFlag_ReachesTheBuildScript(self):
+        # Act
+        result = self._run(self.path, "--variant", "SPIRAM")
+
+        # Assert
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("BOARD_VARIANT=SPIRAM", result.output)
+
+    def test_NoFile_EverythingFromFlags(self):
         # Arrange
-        configs = os.path.join(self.tmp, "configs")
+        out = os.path.join(self.tmp, "fw.bin")
 
         # Act
-        root, out_path = resolve_paths(self.config_file, None, None, "fw/x.bin")
+        result = self._run(*_FLAGS, "--root", self.tmp, "--out", out,
+                           "--freeze", "lib")
 
         # Assert
-        self.assertEqual(root, configs)
-        self.assertEqual(out_path, os.path.join(configs, "fw", "x.bin"))
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("freeze('/project/src', 'lib')", result.output)
+        self.assertIn("-v {}:/project/src:ro".format(self.tmp), result.output)
+        self.assertIn("-v {}:/project/out".format(self.tmp), result.output)
 
-    def test_OutUpALevel_IsNormalised(self):
+    def test_MissingKeys_FailNamingThem(self):
         # Act
-        _, out_path = resolve_paths(self.config_file, None, None, "../fw/x.bin")
+        result = self._run("--port", "esp32", "--freeze", "lib")
 
         # Assert
-        self.assertEqual(out_path, os.path.join(self.tmp, "fw", "x.bin"))
+        self.assertNotEqual(result.exit_code, 0)
+        self.assertIn("micropython_ref", result.output)
+        self.assertIn("board", result.output)
 
-    def test_Flags_AreRelativeToTheCurrentDirectory(self):
-        # Arrange
-        cwd = os.getcwd()
 
+    def test_EscapingFreezeEntry_FailsReadably(self):
         # Act
-        root, out_path = resolve_paths(self.config_file, "tree", "out/x.bin", "ignored.bin")
+        result = self._run(self.path, "--freeze", "../escape")
 
-        # Assert
-        self.assertEqual(root, os.path.join(cwd, "tree"))
-        self.assertEqual(out_path, os.path.join(cwd, "out", "x.bin"))
-
-    def test_AbsoluteFlags_AreKept(self):
-        # Arrange
-        root_dir = os.path.join(self.tmp, "staged")
-        out_file = os.path.join(self.tmp, "fw.bin")
-
-        # Act
-        root, out_path = resolve_paths(self.config_file, root_dir, out_file, "ignored.bin")
-
-        # Assert
-        self.assertEqual(root, root_dir)
-        self.assertEqual(out_path, out_file)
+        # Assert — a ClickException message, not a traceback
+        self.assertEqual(result.exit_code, 1)
+        self.assertIn("stay within the root", result.output)
+        self.assertIsInstance(result.exception, SystemExit)
 
 
 class BoardOutTest(unittest.TestCase):
@@ -95,6 +153,24 @@ class BoardOutTest(unittest.TestCase):
 
         # Assert
         self.assertIsNone(out)
+
+
+@mock.patch("tools.freeze.build.container_runtime", lambda explicit=None: "podman")
+class WrapperCliTest(unittest.TestCase):
+
+    def test_D1mini_FreezesFromSrcIntoTheRepoFirmwareDir(self):
+        # Arrange
+        src = os.path.join(freeze_wrapper._REPO_ROOT, "src")
+        out_dir = os.path.join(freeze_wrapper._REPO_ROOT, "micropython", "1.28")
+
+        # Act
+        result = CliRunner().invoke(
+            freeze_wrapper.main, ["--config", "d1mini", "--manifest-only"])
+
+        # Assert
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("-v {}:/project/src:ro".format(src), result.output)
+        self.assertIn("-v {}:/project/out".format(out_dir), result.output)
 
 
 if __name__ == "__main__":

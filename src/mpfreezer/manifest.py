@@ -88,10 +88,10 @@ def validate_entries(freeze_entries):
         parts = entry.replace("\\", "/").strip("/").split("/")
         if entry.replace("\\", "/").startswith("/"):
             raise ValueError(
-                "freeze entry must be relative to src/, got absolute {!r}".format(entry))
+                "freeze entry must be relative to the root, got absolute {!r}".format(entry))
         if ".." in parts:
             raise ValueError(
-                "freeze entry must stay within src/, got {!r}".format(entry))
+                "freeze entry must stay within the root, got {!r}".format(entry))
         if parts and parts[0] == _TEMPLATES:
             raise ValueError(
                 "refusing to freeze {!r}: templates/ holds on-device caches "

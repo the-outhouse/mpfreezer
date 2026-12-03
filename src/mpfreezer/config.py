@@ -1,58 +1,149 @@
-"""Read the `freezer:` block from a board's config yaml.
+"""The build spec: a root-level `freezer:` block in any YAML file, plus CLI overrides.
 
-The block declares a custom firmware build: its coordinates (`micropython_ref`,
-`port`, `board`, `out`) and the `freeze:` payload (src-relative module paths baked
-into flash). Parsed with PyYAML on the host — the freeze tool never runs
-on-device — rather than the regex line-reader tools/deploy/config.py uses for
-`id:`/`trust_key:`, because the block is nested and needs a real parse.
+    load(path)             -> the block as a dict ({} if the file has none)
+    resolve(path, overrides) -> block merged with the overrides, root/out made absolute
+    build_spec(spec)       -> the validated spec the build runs from
 
-See docs/todos/freeze-tool.md.
+Only the `freezer:` section is parsed, with mpyaml (the same subset parser a
+board reads its config with): the text from the root-level `freezer:` line to
+the next line that starts in column 0. The rest of the file can hold anything,
+YAML mpyaml can't read included. mpyaml also has no floats, so
+`micropython_ref: 1.28` stays the string "1.28" (PyYAML would make it a float).
+
+Relative paths depend on where they came from: `root:`/`out:` in the file are
+relative to the YAML file's directory; overrides (the command line) are relative
+to the current directory. So a file means the same thing wherever the command is
+run from.
+
+Deliberately imports nothing from tools.deploy or tools.frozen: this is the shape
+of the standalone mpfreezer package. See docs/migration/mpfreezer.md.
 """
 
-import yaml
+import os
+import re
+
+import mpyaml
+
+# Build coordinates a firmware build cannot proceed without. `image` is required
+# for now because the right esp-idf version is tied to `micropython_ref` (a board
+# that bumps one has to bump the other); mpfreezer.md step 3 detects it from the
+# ref instead. Use a fully-qualified name (e.g. docker.io/espressif/idf:v5.5.1)
+# so it resolves without depending on the host's unqualified-search config.
+_REQUIRED = ("micropython_ref", "port", "board", "image", "out")
+_OPTIONAL = ("variant",)
+_PATHS = ("root", "out")
+_KNOWN = _REQUIRED + _OPTIONAL + _PATHS + ("freeze",)
+
+_SECTION = re.compile(r"^freezer:(\s|$)")
+_MPYAML_LINE = re.compile(r"^line (\d+):")
+
+
+def section_text(text):
+    """Return (section, first_line) for the root-level `freezer:` block, or None.
+
+    *section* runs from the `freezer:` line up to, not including, the next line
+    that starts in column 0 with something other than a comment. *first_line* is
+    the 1-based line number of `freezer:` in *text*, for error messages. A second
+    root-level `freezer:` raises, as a duplicate key would in YAML.
+    """
+    lines = text.split("\n")
+    start = None
+    for i, line in enumerate(lines):
+        if _SECTION.match(line):
+            if start is not None:
+                raise ValueError("line {}: a second freezer: block".format(i + 1))
+            start = i
+    if start is None:
+        return None
+    end = start + 1
+    while end < len(lines):
+        line = lines[end]
+        if line and not line[0].isspace() and not line.startswith("#"):
+            break
+        end += 1
+    section = "\n".join(lines[start:end])
+    if end < len(lines) or text.endswith("\n"):
+        section = section.rstrip("\n") + "\n"
+    return section, start + 1
 
 
 def load(path):
-    """Parse a config yaml into a dict (empty dict for an empty/non-mapping file)."""
+    """Return the root-level `freezer:` block of the YAML file at *path* as a dict.
+
+    {} if the file has no block (or an empty one). Raises ValueError for a block
+    that isn't a mapping or doesn't parse, naming the line in the file.
+    """
     with open(path) as f:
-        data = yaml.safe_load(f)
-    return data if isinstance(data, dict) else {}
-
-
-def freezer(config):
-    """Return the `freezer:` block from a parsed config dict, or {} if absent.
-
-    A board with no `freezer:` block is an ordinary filesystem board — {} lets
-    callers treat "no block" and "empty block" the same.
-    """
-    block = (config or {}).get("freezer")
-    return block if isinstance(block, dict) else {}
-
-
-# Build coordinates a firmware build cannot proceed without. The `freeze:` payload
-# is checked separately (its own message) since an empty list is a distinct
-# mistake from a missing coordinate. `image` lives here (not a default in build.py)
-# because the right esp-idf version is tied to `micropython_ref` — a board that
-# bumps one has to bump the other — so both belong together in the board's config.
-# Use a fully-qualified name (e.g. docker.io/espressif/idf:v5.5.1) so it resolves
-# without depending on the host's unqualified-search registry config.
-_REQUIRED = ("micropython_ref", "port", "board", "image", "out")
-
-
-def build_spec(config):
-    """Validate and return the `freezer:` block as a build spec.
-
-    Fails fast — before the (long) container build — naming any missing required
-    key or an empty `freeze:` list, so a half-written block is caught at the CLI
-    rather than deep inside make. Returns the block dict unchanged on success.
-    """
-    block = freezer(config)
-    if not block:
-        raise ValueError("config has no freezer: block to build from")
-    missing = [k for k in _REQUIRED if not block.get(k)]
-    if missing:
-        raise ValueError(
-            "freezer: block is missing required key(s): " + ", ".join(missing))
-    if not block.get("freeze"):
-        raise ValueError("freezer.freeze is empty — nothing to freeze")
+        found = section_text(f.read())
+    if found is None:
+        return {}
+    section, first_line = found
+    try:
+        parsed = mpyaml.load(section)
+    except ValueError as e:
+        # mpyaml numbers lines within the section; report them within the file.
+        message = _MPYAML_LINE.sub(
+            lambda m: "line {}:".format(int(m.group(1)) + first_line - 1), str(e))
+        raise ValueError(message)
+    block = parsed.get("freezer") if isinstance(parsed, dict) else None
+    if block is None:
+        return {}
+    if not isinstance(block, dict):
+        raise ValueError("line {}: freezer: must be a mapping".format(first_line))
     return block
+
+
+def resolve(config_file=None, overrides=None, cwd=None):
+    """Merge *config_file*'s block with *overrides* and make root/out absolute.
+
+    *overrides* maps spec keys to command-line values. None (an unset option) and
+    an empty `freeze` (an unused repeatable --freeze) are ignored; anything else
+    replaces the file's value, `freeze` included (it replaces the list, not adds
+    to it). `root` defaults to the YAML file's directory, or *cwd* with no file.
+    """
+    cwd = os.path.abspath(cwd or os.getcwd())
+    spec = load(config_file) if config_file else {}
+    base = os.path.dirname(os.path.abspath(config_file)) if config_file else cwd
+    for key in _PATHS:
+        if spec.get(key):
+            spec[key] = os.path.normpath(os.path.join(base, str(spec[key])))
+    spec.setdefault("root", base)
+
+    for key, value in (overrides or {}).items():
+        if value is None or (key == "freeze" and not value):
+            continue
+        if key in _PATHS:
+            value = os.path.normpath(os.path.join(cwd, value))
+        elif key == "freeze":
+            value = list(value)
+        spec[key] = value
+    return spec
+
+
+def build_spec(spec):
+    """Validate a resolved spec and return it ready to build from.
+
+    Fails fast (before the long container build) naming every missing
+    coordinate, an unknown key (a typo would otherwise be silently ignored), or a
+    missing/empty/non-list `freeze:`. Coordinates are returned as strings and
+    `variant` is always present (None when unset).
+    """
+    unknown = sorted(k for k in spec if k not in _KNOWN)
+    if unknown:
+        raise ValueError("freezer: unknown key(s): " + ", ".join(unknown))
+    missing = [k for k in _REQUIRED if spec.get(k) in (None, "")]
+    if missing:
+        raise ValueError("freezer: missing required key(s): " + ", ".join(missing))
+    entries = spec.get("freeze")
+    if entries is not None and not isinstance(entries, list):
+        raise ValueError("freezer.freeze must be a list of paths")
+    if not entries:
+        raise ValueError("freezer.freeze is empty — nothing to freeze")
+
+    result = dict(spec)
+    for key in _REQUIRED + _OPTIONAL:
+        if result.get(key) is not None:
+            result[key] = str(result[key])
+    result.setdefault("variant", None)
+    result["freeze"] = [str(e) for e in entries]
+    return result

@@ -98,18 +98,22 @@ def base_manifest(port):
             "manifest would drop _boot.py and leave no writable filesystem".format(port))
 
 
-def render_build_script(port, board, micropython_ref, out_basename):
+def render_build_script(port, board, micropython_ref, out_basename, variant=None):
     """Return the bash script (pure text) the container runs to build the image.
 
     Clones MicroPython at *micropython_ref*, builds mpy-cross and the port with
     the generated FROZEN_MANIFEST, then copies the flashable artifact to the
     mounted output dir under *out_basename* (the exact `out:` filename, so no
-    host-side rename is needed). Only esp32 is wired today.
+    host-side rename is needed). *variant* adds BOARD_VARIANT=, which also moves
+    the build dir to build-<board>-<variant> (ports/<port>/Makefile: `BUILD ?=
+    build-$(BOARD)-$(BOARD_VARIANT)`). Only esp32 is wired today.
     """
     if port != "esp32":
         raise FreezeBuildError(
             "render_build_script only supports esp32 so far, got {!r}".format(port))
     artifact = artifact_name(port)
+    variant_arg = " BOARD_VARIANT={}".format(variant) if variant else ""
+    build_dir = "build-{}-{}".format(board, variant) if variant else "build-" + board
     return (
         "#!/usr/bin/env bash\n"
         "set -euo pipefail\n"
@@ -119,12 +123,12 @@ def render_build_script(port, board, micropython_ref, out_basename):
         "make -C {mpy}/mpy-cross\n"
         "cd {mpy}/ports/{port}\n"
         "make submodules\n"
-        "make BOARD={board} FROZEN_MANIFEST={gen}/manifest.py\n"
-        "cp build-{board}/{artifact} {out}/{out_basename}\n"
+        "make BOARD={board}{variant_arg} FROZEN_MANIFEST={gen}/manifest.py\n"
+        "cp {build_dir}/{artifact} {out}/{out_basename}\n"
     ).format(
         ref=micropython_ref, mpy=CONTAINER_MPY, port=port, board=board,
         gen=CONTAINER_GEN, artifact=artifact, out=CONTAINER_OUT,
-        out_basename=out_basename,
+        out_basename=out_basename, variant_arg=variant_arg, build_dir=build_dir,
     )
 
 

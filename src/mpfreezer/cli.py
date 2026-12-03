@@ -1,22 +1,22 @@
 """click entry point for the freeze tool — build a custom frozen firmware.
 
 Generic: knows nothing about boards, envs or deploy (that's the ./freeze.py
-wrapper's job). Given a YAML file with a root-level `freezer:` block it reads +
-validates the block -> generates the manifest, the `_frozen` presence marker,
-and the build script -> runs the containerised build -> drops the image at the
-block's `out:` path and prints the flash command. --manifest-only runs
-everything *except* the container build, so the whole tier is verifiable
-without a toolchain.
-
-Paths: the `freeze:` entries are relative to --root, which defaults to the YAML
-file's directory. `out:` from the file is relative to the YAML file's directory;
---out on the command line is relative to the current directory.
+wrapper's job). The build spec comes from a root-level `freezer:` block in any
+YAML file, from the command line, or both, with flags overriding the file key
+by key (tools/freeze/config.py). Then: generate the manifest, the `_frozen`
+presence marker and the build script -> run the containerised build -> drop the
+image at `out` and print the flash command. --manifest-only runs everything
+*except* the container build, so the whole tier is verifiable without a
+toolchain.
 
 This is the shape of the standalone mpfreezer package (docs/migration/mpfreezer.md),
 so nothing here may import tools.deploy or tools.frozen.
 
 Usage:
-    python -m tools.freeze.cli some.yaml --root src --manifest-only
+    python -m tools.freeze.cli some.yaml --manifest-only
+    python -m tools.freeze.cli some.yaml --ref v1.28.1 --freeze lib
+    python -m tools.freeze.cli --port esp32 --board ESP32_GENERIC --ref v1.28.0 \\
+        --image docker.io/espressif/idf:v5.5.1 --root tree --freeze lib --out fw.bin
 """
 
 import os
@@ -34,69 +34,67 @@ _MARKER = "_frozen.py"
 
 
 @click.command()
-@click.argument("config_file", type=click.Path(exists=True, dir_okay=False))
+@click.argument("config_file", required=False,
+                type=click.Path(exists=True, dir_okay=False))
+@click.option("--ref", "micropython_ref", default=None, metavar="REF",
+              help="MicroPython git tag/branch to build (freezer: micropython_ref).")
+@click.option("--port", default=None, help="ports/<port>, e.g. esp32.")
+@click.option("--board", default=None, help="BOARD=<board>, e.g. ESP32_GENERIC.")
+@click.option("--variant", default=None, help="BOARD_VARIANT=<variant>, e.g. SPIRAM.")
+@click.option("--image", default=None, metavar="IMAGE",
+              help="Fully-qualified container image to build in.")
 @click.option("--root", default=None, metavar="DIR",
-              help="Base the freeze: entries are relative to. Default: the "
-                   "YAML file's directory.")
-@click.option("--out", "out_override", default=None, metavar="PATH",
-              help="Write the built image here instead of the file's out: path.")
+              help="Base the freeze entries are relative to. Default: the YAML "
+                   "file's directory (or the current one with no file).")
+@click.option("--out", default=None, metavar="PATH",
+              help="Where the built image goes.")
+@click.option("--freeze", "freeze", multiple=True, metavar="PATH",
+              help="A path under the root to freeze. Repeatable; replaces the "
+                   "file's freeze: list rather than adding to it.")
 @click.option("--manifest-only", is_flag=True,
               help="Generate and print the manifest, marker, build script, and "
                    "container command; build nothing (the dry-run analogue).")
 @click.option("--runtime", default=None, metavar="NAME",
               help="Container runtime (podman/docker). Default: $FREEZE_RUNTIME, "
                    "else whichever is on PATH (podman preferred).")
-def main(config_file, root, out_override, manifest_only, runtime):
-    """Build a MicroPython firmware with CONFIG_FILE's freezer: modules frozen in."""
-    build_firmware(config_file, root=root, out=out_override,
-                   manifest_only=manifest_only, runtime=runtime)
+def main(config_file, manifest_only, runtime, **overrides):
+    """Build MicroPython firmware with modules frozen in.
 
-
-def resolve_paths(config_file, root, out_override, spec_out):
-    """Return the absolute (root, out_path) for a build.
-
-    *root* and *out_override* come from the command line, so are relative to the
-    current directory. Without them, root is the YAML file's directory and
-    *spec_out* (the file's `out:`) is relative to that directory too, so a file
-    means the same thing wherever the command is run from.
+    Paths in CONFIG_FILE are relative to it; paths given as flags are relative
+    to the current directory.
     """
-    base = os.path.dirname(os.path.abspath(config_file))
-    root = os.path.abspath(root) if root else base
-    if out_override:
-        out_path = os.path.abspath(out_override)
-    else:
-        out_path = os.path.normpath(os.path.join(base, spec_out))
-    return root, out_path
+    build_firmware(config_file, overrides, manifest_only=manifest_only,
+                   runtime=runtime)
 
 
-def build_firmware(config_file, root=None, out=None, manifest_only=False,
+def build_firmware(config_file=None, overrides=None, manifest_only=False,
                    runtime=None):
-    """Build (or with *manifest_only*, describe) the firmware CONFIG_FILE declares.
+    """Build (or with *manifest_only*, describe) the firmware the spec declares.
 
-    Raises click.ClickException with a readable message on a bad spec or a failed
-    build. See main() for what *root* and *out* mean.
+    *overrides* maps spec keys (micropython_ref, port, board, variant, image,
+    root, out, freeze) to values that replace the file's; see config.resolve.
+    Raises click.ClickException with a readable message on a bad spec or a
+    failed build.
     """
-    name = os.path.basename(config_file)
+    name = os.path.basename(config_file) if config_file else "the command line"
     try:
-        spec = freeze_config.build_spec(freeze_config.load(config_file))
+        spec = freeze_config.build_spec(freeze_config.resolve(config_file, overrides))
+        manifest_mod.validate_entries(spec["freeze"])
     except ValueError as e:
         raise click.ClickException("{}: {}".format(name, e))
 
     port = spec["port"]
-    entries = list(spec["freeze"])
-    root, out_path = resolve_paths(config_file, root, out, spec["out"])
+    entries = spec["freeze"]
+    out_path = spec["out"]
     out_basename = os.path.basename(out_path)
 
     try:
-        # The container image is a required freezer coordinate (build_spec has
-        # already validated it), pinned alongside micropython_ref since the two
-        # must stay compatible.
-        image = spec["image"]
         # The stock port manifest our generated one include()s, so the firmware
         # keeps _boot.py et al. (a filesystem) rather than only our modules.
         base = build_mod.base_manifest(port)
         script = build_mod.render_build_script(
-            port, spec["board"], spec["micropython_ref"], out_basename)
+            port, spec["board"], spec["micropython_ref"], out_basename,
+            variant=spec["variant"])
         # --manifest-only still resolves the runtime so the printed command is the
         # real one; a missing runtime is worth surfacing before a real build too.
         runtime = build_mod.container_runtime(runtime)
@@ -107,10 +105,11 @@ def build_firmware(config_file, root=None, out=None, manifest_only=False,
     try:
         gen = _write_gen(work, entries, script, base)
         argv = build_mod.container_argv(
-            runtime, image, root, gen, os.path.dirname(out_path))
+            runtime, spec["image"], spec["root"], gen, os.path.dirname(out_path))
 
+        board = spec["board"] + ("/" + spec["variant"] if spec["variant"] else "")
         click.echo("Freezing {} module(s) from {} ({}/{}): {}".format(
-            len(entries), name, port, spec["board"], ", ".join(entries)))
+            len(entries), name, port, board, ", ".join(entries)))
 
         if manifest_only:
             _report(gen, argv, port, out_path)

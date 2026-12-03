@@ -226,11 +226,21 @@ config already pins.
       --runtime NAME    Container runtime (podman/docker); default $FREEZE_RUNTIME
                         then whichever is on PATH (podman preferred)
 
-python -m tools.freeze.cli CONFIG_FILE [OPTIONS]   # the generic builder underneath
-      --root DIR        Base for the freeze: entries (default: the YAML's directory)
-      --out PATH        Override out: (from the file, out: is relative to the YAML)
+python -m tools.freeze.cli [CONFIG_FILE] [OPTIONS]   # the generic builder underneath
+      --ref / --port / --board / --variant / --image   override the coordinates
+      --root DIR        Base for the freeze entries (default: the YAML's directory,
+                        or the current one with no file)
+      --out PATH        Where the image goes
+      --freeze PATH     Repeatable; replaces the file's freeze: list
       --manifest-only / --runtime NAME   as above
 ```
+
+The spec is a root-level `freezer:` block in any YAML file, the flags, or both,
+flags winning key by key (`tools/freeze/config.py`: `load` → `resolve` →
+`build_spec`). Only the `freezer:` section is parsed, with mpyaml, so the rest
+of the file can be anything. Paths in the file are relative to the file; flags
+are relative to the current directory. `build_spec` rejects unknown keys, so a
+typo like `micropyton_ref:` fails instead of being ignored.
 
 The wrapper resolves the env, then calls `tools.freeze.cli.build_firmware` with
 `root=src/` and `out:` resolved against the repo root. The builder itself knows
@@ -265,7 +275,7 @@ All shipped (esp32):
 freeze.py                 # repo-root, board-aware wrapper: env resolution, src/ root, repo-relative out:
 tools/freeze/             # the generic builder (future mpfreezer); imports nothing from deploy/frozen
   cli.py        # click orchestration: YAML file → gen manifest+marker+script → build
-  config.py     # load() + freezer() + build_spec() (validated build coordinates)
+  config.py     # section_text() + load() (mpyaml) → resolve() (overrides, paths) → build_spec()
   manifest.py   # render_manifest() + marker_source() + validate_entries() — pure
   build.py      # THIN shell: pure command/script/argv/artifact assembly + run() boundary
 tools/frozen/             # deploy's side; imports nothing from freeze
