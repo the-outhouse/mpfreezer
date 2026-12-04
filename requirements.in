@@ -1,0 +1,6 @@
+# Runtime (mirrors pyproject.toml's dependencies)
+click
+mpyaml
+# Dev and test tooling
+build           # tests/PackageTest.py, publish.yml
+hatchling

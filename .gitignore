@@ -1,0 +1,28 @@
+# Log files
+*.log
+
+# JetBrains IDE
+.idea/
+
+# Byte-compiled / optimized
+__pycache__/
+*.py[cod]
+*.mpy
+
+# Environments
+.env
+.venv
+venv/
+
+# Firmware built by trying the tool out (out: paths)
+*.bin
+*.uf2
+
+# Clause resume code
+resume
+# Package builds (python -m build)
+dist/
+
+# Local-dev lockfile: editable sibling checkouts (docs/migration/packaging.md §4.1)
+requirements-local.in
+requirements-local.txt

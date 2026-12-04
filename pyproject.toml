@@ -1,0 +1,39 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "mpfreezer"
+dynamic = ["version"]
+description = "Build MicroPython firmware with your modules frozen in, in a container: a YAML or command-line spec in, a flashable image out."
+readme = "README.md"
+authors = [{ name = "Andy Harrison" }]
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.9"
+dependencies = [
+    "click>=8",
+    "mpyaml>=0.1.0,<0.2",
+]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Environment :: Console",
+    "Topic :: Software Development :: Build Tools",
+    "Topic :: Software Development :: Embedded Systems",
+]
+
+[project.scripts]
+mpfreezer = "mpfreezer.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/the-outhouse/mpfreezer"
+Issues = "https://github.com/the-outhouse/mpfreezer/issues"
+
+[tool.hatch.version]
+path = "src/mpfreezer/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/mpfreezer"]
+
+[tool.hatch.build.targets.sdist]
+only-include = ["src/mpfreezer", "README.md", "LICENSE"]
