@@ -113,5 +113,9 @@ against temp dirs.
 - **Submodules per worktree.** Each new worktree fetches its submodules again.
   `git submodule update --reference` against a shared store would stop that;
   worth it if many refs are kept.
-- **Hardware.** Re-verify esp32 on the cached path, and rp2 for the first time
-  (`hardware-verification.md`).
+- **The version banner.** A cached build's MicroPython reports its commit
+  (`MicroPython 0fd6c573ea`), not `v1.29.0`: the ref is fetched into
+  `refs/mpfreezer/`, and `git describe` only looks at tags. Fetching a tag
+  into `refs/tags/<ref>` as well would fix it.
+- **Hardware.** rp2 passed on the cached path (2026-12-04); esp32 still needs
+  a pass on it (`hardware-verification.md`).

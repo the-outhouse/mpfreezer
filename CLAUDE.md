@@ -97,8 +97,9 @@ mpfreezer is on PyPI so the Outhouse Framework can depend on it through its
 `tests/PackageTest.py` builds both and fails on anything else. The version
 lives in one place, `__version__` in `src/mpfreezer/__init__.py`.
 
-Stay on `0.x`: esp32 has been flashed and run on hardware (2026-12-03), but
-rp2 needs the same before 1.0 (`docs/todos/hardware-verification.md`).
+Stay on `0.x` for now: esp32 (2026-12-03, in-container clone) and rp2
+(2026-12-04, cache) have been flashed and run on hardware, but esp32 hasn't
+been re-run on the cache, now the default (`docs/todos/hardware-verification.md`).
 
 To release: bump `__version__`, commit, then push a tag that is the version
 number (`git tag 0.1.0 && git push origin 0.1.0`). `.github/workflows/publish.yml`

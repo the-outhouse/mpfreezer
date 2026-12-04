@@ -98,9 +98,8 @@ A port not in the table is refused.
 - **The flash command fits the chip.** For esp32 the printed `esptool`
   command takes the chip and offset from the board's MCU (0x1000 for esp32
   and esp32s2, 0x2000 for esp32p4, 0x0 for the rest).
-- **Tested on hardware:** esp32 (a D1 mini, v1.28.0, built in the container).
-  rp2 builds (RPI_PICO, v1.29.0) but hasn't been flashed yet; treat it as
-  untested until a release says otherwise.
+- **Tested on hardware:** esp32 (a D1 mini, v1.28.0, built with
+  `--no-cache`) and rp2 (a Pico, v1.29.0, built from the cache).
 
 ## The `_frozen` marker
 

@@ -1,9 +1,9 @@
 # Hardware verification
 
-**Status:** open (2026-12-04). esp32: **passed** on a D1 mini (below), with the
-in-container clone, which is now `--no-cache`. rp2: **builds** (below), not yet
-flashed. The default build path changed to the host-side cache
-(`build-cache.md`), so both ports need a pass on it.
+**Status:** open (2026-12-04). rp2: **passed** on a Pico (RPI_PICO), built
+from the host-side cache (below). esp32: **passed** on a D1 mini with the
+in-container clone, which is now `--no-cache`; it still needs a pass on the
+cache (`build-cache.md`), the default build path.
 
 The unit tests cover everything up to the container command. What they can't
 show is that the image builds in the chosen container and that the result
@@ -32,12 +32,21 @@ How to run each step: `docs/building.md`, with `examples/demo/`.
   (from `dependencies.lock.esp32s3`), in-container clone: 1.75 MB `.bin`, the
   same modules in its strings. It printed `--chip esp32 ... 0x1000`, wrong for
   an S3; the hint now reads the MCU (`esp32s3`, 0x0).
-- **Cache path**, 2026-12-04: RPI_PICO v1.29.0, RPI_PICO2_W v1.28.0 and
-  ESP32_GENERIC_S3 v1.28.0 all built from cached worktrees
-  (`build-cache.md`). None flashed yet.
+- **Cache path**, 2026-12-04: RPI_PICO2_W v1.28.0 and ESP32_GENERIC_S3
+  v1.28.0 built from cached worktrees (`build-cache.md`); RPI_PICO v1.29.0
+  did too, and passed (below).
 
 ## Passed
 
+- **rp2**, 2026-12-04: a Raspberry Pi Pico (RPI_PICO, RP2040), MicroPython
+  v1.29.0 (commit 0fd6c573ea),
+  `docker.io/micropython/build-micropython-arm:trixie`, rootless podman,
+  built from the host-side cache (`examples/demo/rp2-pico.yaml`). Copied the
+  `.uf2` in BOOTSEL mode. `os.listdir('/')` gave `[]` (a filesystem);
+  `_frozen.MODULES` was `['greet', 'where.py']`; `greet.hello()` and
+  `where.FILE` (`'where.py'`) came from flash. The banner reads `MicroPython
+  0fd6c573ea`, not `v1.29.0`: the cache fetches the tag outside `refs/tags/`,
+  so `git describe` finds no tag (`build-cache.md`).
 - **esp32**, 2026-12-03: a D1 mini (ESP32_GENERIC), MicroPython v1.28.0,
   `docker.io/espressif/idf:v5.5.1`, rootless podman on an SELinux-enforcing
   Fedora host. Erase, then `write-flash -z 0x1000`; the first boot created the
