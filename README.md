@@ -176,10 +176,8 @@ the other flags. Errors are raised as `click.ClickException`.
 
 ## Thanks
 
-The per-port images and the esp-idf detection follow
-[mpbuild](https://github.com/mattytrentini/mpbuild) (Matt Trentini, MIT).
-mpfreezer differs in mounting its inputs rather than copying them into a
-checkout, in supporting rootless podman, and in cloning the ref itself.
+Thanks to Matt Trentini's [mpbuild](https://github.com/mattytrentini/mpbuild)
+(MIT) for the pointers, and for the regex that resolves the esp-idf version.
 
 ## Licence
 
