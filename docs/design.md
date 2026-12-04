@@ -1,5 +1,14 @@
 # Firmware freeze tool
 
+> **Moved here 2026-12-03** from the Outhouse Framework's
+> `docs/todos/freeze-tool.md`, with its history. It was written there, so its
+> paths are that repo's: `tools/freeze/` is now `src/mpfreezer/`, `./freeze.py`
+> is the Outhouse wrapper, and the sections on staging, the drift guard and
+> `tools/deploy/` describe the Outhouse side (how a deploy tool uses the
+> `_frozen` marker), not this package. `$FREEZE_RUNTIME` is now
+> `$MPFREEZER_RUNTIME`, and the command is `mpfreezer build`. See
+> `docs/notes/origin.md`.
+
 **Status:** built end-to-end (2026-07-26); esp32 and rp2 generated since 2026-12-03 (rp2 never built) — `freeze.py` + `tools/freeze/`
 (`manifest`, `config`, `paths`, `build`, `cli`) build a firmware freezing a board's
 `freezer:` modules **plus the `_frozen` presence marker**, and the deploy side

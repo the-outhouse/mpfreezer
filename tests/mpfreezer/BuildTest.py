@@ -1,7 +1,7 @@
 import unittest
 from unittest import mock
 
-from tools.freeze import build, ports
+from mpfreezer import build, ports
 
 
 class RenderBuildScriptTest(unittest.TestCase):
@@ -91,36 +91,36 @@ class ContainerRuntimeTest(unittest.TestCase):
 
     def test_ExplicitRuntime_IsUsedWhenOnPath(self):
         # Arrange — the --runtime flag names podman, and it's installed
-        with mock.patch("tools.freeze.build.shutil.which",
+        with mock.patch("mpfreezer.build.shutil.which",
                         side_effect=lambda name: name == "podman"):
             # Act / Assert
             self.assertEqual(build.container_runtime("podman"), "podman")
 
     def test_ExplicitRuntime_AbsentOnPath_Raises(self):
         # Arrange — asked for docker but it isn't installed; don't silently swap
-        with mock.patch("tools.freeze.build.shutil.which", return_value=None):
+        with mock.patch("mpfreezer.build.shutil.which", return_value=None):
             # Act / Assert
             with self.assertRaises(build.FreezeBuildError):
                 build.container_runtime("docker")
 
     def test_EnvVarOverride_IsHonoured(self):
         # Arrange
-        with mock.patch("tools.freeze.build.shutil.which",
+        with mock.patch("mpfreezer.build.shutil.which",
                         side_effect=lambda name: name == "docker"), \
-             mock.patch.dict("os.environ", {"FREEZE_RUNTIME": "docker"}):
+             mock.patch.dict("os.environ", {"MPFREEZER_RUNTIME": "docker"}):
             # Act / Assert
             self.assertEqual(build.container_runtime(), "docker")
 
     def test_AutoDetect_PrefersPodman(self):
         # Arrange — both installed, no explicit choice
-        with mock.patch("tools.freeze.build.shutil.which", return_value="/usr/bin/x"), \
+        with mock.patch("mpfreezer.build.shutil.which", return_value="/usr/bin/x"), \
              mock.patch.dict("os.environ", {}, clear=True):
             # Act / Assert — podman is first in the candidate order
             self.assertEqual(build.container_runtime(), "podman")
 
     def test_NoneAvailable_Raises(self):
         # Arrange
-        with mock.patch("tools.freeze.build.shutil.which", return_value=None), \
+        with mock.patch("mpfreezer.build.shutil.which", return_value=None), \
              mock.patch.dict("os.environ", {}, clear=True):
             # Act / Assert
             with self.assertRaises(build.FreezeBuildError):
@@ -153,6 +153,15 @@ class ContainerArgvTest(unittest.TestCase):
         # Assert — the out mount has no :ro suffix
         self.assertIn("/repo/out:" + build.CONTAINER_OUT, argv)
         self.assertNotIn("/repo/out:" + build.CONTAINER_OUT + ":ro", argv)
+
+    def test_DisablesSelinuxLabelsRatherThanRelabellingTheHost(self):
+        # Act
+        argv = self._argv()
+
+        # Assert — an enforcing host can't read unlabelled mounts otherwise
+        self.assertIn("label=disable", argv)
+        self.assertEqual(argv[argv.index("label=disable") - 1], "--security-opt")
+        self.assertFalse(any(a.endswith((":z", ":Z", ":ro,z", ":ro,Z")) for a in argv))
 
     def test_RunsTheGeneratedBuildScript(self):
         # Act / Assert

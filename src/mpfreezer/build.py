@@ -1,6 +1,6 @@
 """Assemble and run the containerised frozen-firmware build.
 
-Kept deliberately thin, like tools/deploy/remote.py: everything that decides
+Kept deliberately thin: everything that decides
 *what* to run — the container-internal paths the manifest freezes from, the build
 script, the `docker run` argv, the artifact name, the flash hint — is pure and
 unit-tested. run() is the one untestable seam that shells out to Docker.
@@ -9,7 +9,7 @@ The build is hermetic and needs no board attached: it clones MicroPython at the
 config's `micropython_ref` inside the container, builds mpy-cross and the port
 with `FROZEN_MANIFEST` pointing at the generated manifest, and drops the flashable
 image into the mounted output dir. Flashing stays a separate, deliberate step
-(flash_hint prints the command). See docs/todos/freeze-tool.md.
+(flash_hint prints the command). See docs/design.md.
 """
 
 import os
@@ -21,7 +21,7 @@ from . import ports
 # Container runtimes this tool can drive, in auto-detect preference order. podman
 # and docker are drop-in for the run / -v / --rm subset used here, so either
 # works; podman is tried first (rootless, and what this project is developed
-# against). Override with --runtime or $FREEZE_RUNTIME.
+# against). Override with --runtime or $MPFREEZER_RUNTIME.
 _RUNTIME_CANDIDATES = ("podman", "docker")
 
 # Container-internal mount points. The manifest freezes from CONTAINER_SRC and
@@ -39,12 +39,12 @@ class FreezeBuildError(RuntimeError):
 def container_runtime(explicit=None):
     """Resolve the container runtime to use.
 
-    Precedence: *explicit* (the --runtime flag) > $FREEZE_RUNTIME > the first of
+    Precedence: *explicit* (the --runtime flag) > $MPFREEZER_RUNTIME > the first of
     _RUNTIME_CANDIDATES found on PATH. A named-but-absent runtime is an error
     (better than falling back to one the operator didn't ask for). Raises
     FreezeBuildError when nothing usable is found.
     """
-    choice = explicit or os.environ.get("FREEZE_RUNTIME")
+    choice = explicit or os.environ.get("MPFREEZER_RUNTIME")
     if choice:
         if not shutil.which(choice):
             raise FreezeBuildError(
@@ -55,7 +55,7 @@ def container_runtime(explicit=None):
             return candidate
     raise FreezeBuildError(
         "no container runtime found — install podman or docker, or set "
-        "$FREEZE_RUNTIME to the one to use.")
+        "$MPFREEZER_RUNTIME to the one to use.")
 
 
 def render_build_script(port, board, micropython_ref, out_basename, variant=None):
@@ -97,12 +97,19 @@ def container_argv(runtime, image, src_dir, gen_dir, out_dir,
     for this run / -v / --rm subset. *src_dir* / *gen_dir* mount read-only (the
     source and generated files are inputs the build must not mutate); *out_dir*
     mounts read-write for the artifact. Runs the generated build.sh from the gen
-    mount. (On an SELinux-enforcing host, rootless bind mounts may need a `:z`
-    relabel — see docs/todos/freeze-tool.md.)
+    mount.
+
+    SELinux label separation is turned off for this one container
+    (`--security-opt label=disable`). On an enforcing host (Fedora, RHEL) the
+    container otherwise can't read the bind mounts: bash fails on build.sh with
+    "Permission denied" (exit 126). The alternative, a `:z` suffix, would
+    relabel the host directories (the user's source tree) for good. The flag is
+    a no-op where SELinux is off, and both podman and docker accept it.
     """
     script = script_container_path or (CONTAINER_GEN + "/build.sh")
     return [
         runtime, "run", "--rm",
+        "--security-opt", "label=disable",
         "-v", "{}:{}:ro".format(src_dir, CONTAINER_SRC),
         "-v", "{}:{}:ro".format(gen_dir, CONTAINER_GEN),
         "-v", "{}:{}".format(out_dir, CONTAINER_OUT),

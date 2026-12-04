@@ -15,8 +15,7 @@ relative to the YAML file's directory; overrides (the command line) are relative
 to the current directory. So a file means the same thing wherever the command is
 run from.
 
-Deliberately imports nothing from tools.deploy or tools.frozen: this is the shape
-of the standalone mpfreezer package. See docs/migration/mpfreezer.md.
+See docs/design.md.
 """
 
 import os

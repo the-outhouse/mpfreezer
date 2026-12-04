@@ -5,8 +5,7 @@ from unittest import mock
 
 from click.testing import CliRunner
 
-import freeze as freeze_wrapper
-from tools.freeze import cli, ports
+from mpfreezer import cli, ports
 
 _FULL = (
     "id: x\n"
@@ -27,7 +26,7 @@ _FLAGS = ["--ref", "v1.28.0", "--port", "esp32", "--board", "ESP32_GENERIC",
           "--image", "docker.io/espressif/idf:v5.5.1"]
 
 
-@mock.patch("tools.freeze.build.container_runtime", lambda explicit=None: "podman")
+@mock.patch("mpfreezer.build.container_runtime", lambda explicit=None: "podman")
 class BuilderCliTest(unittest.TestCase):
 
     def setUp(self):
@@ -39,7 +38,7 @@ class BuilderCliTest(unittest.TestCase):
             f.write(_FULL)
 
     def _run(self, *args):
-        return CliRunner().invoke(cli.main, list(args) + ["--manifest-only"])
+        return CliRunner().invoke(cli.main, ["build"] + list(args) + ["--manifest-only"])
 
     def test_FileOnly_FreezesItsListFromItsRoot(self):
         # Act
@@ -115,7 +114,7 @@ class BuilderCliTest(unittest.TestCase):
         fetch = lambda ref, path, timeout=15: files.get(path)
 
         # Act
-        with mock.patch("tools.freeze.ports.fetch_from_github", fetch):
+        with mock.patch("mpfreezer.ports.fetch_from_github", fetch):
             result = self._run(*[a for a in _FLAGS if "espressif" not in a and a != "--image"],
                                "--root", self.tmp, "--out", os.path.join(self.tmp, "x.bin"),
                                "--freeze", "lib")
@@ -131,7 +130,7 @@ class BuilderCliTest(unittest.TestCase):
             raise ports.PortError("fetching x: no network (set image: to skip this lookup)")
 
         # Act
-        with mock.patch("tools.freeze.ports.fetch_from_github", offline):
+        with mock.patch("mpfreezer.ports.fetch_from_github", offline):
             result = self._run(*[a for a in _FLAGS if "espressif" not in a and a != "--image"],
                                "--root", self.tmp, "--out", os.path.join(self.tmp, "x.bin"),
                                "--freeze", "lib")
@@ -158,67 +157,6 @@ class BuilderCliTest(unittest.TestCase):
         self.assertEqual(result.exit_code, 1)
         self.assertIn("stay within the root", result.output)
         self.assertIsInstance(result.exception, SystemExit)
-
-
-class BoardOutTest(unittest.TestCase):
-
-    def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="freeze-wrapper-test-")
-
-    def _config(self, text):
-        path = os.path.join(self.tmp, "board.yaml")
-        with open(path, "w") as f:
-            f.write(text)
-        return path
-
-    def test_OutIsRelativeToTheRepoRoot(self):
-        # Arrange — a board config's out: names a path under the repo
-        path = self._config("freezer:\n  out: micropython/1.28/X.bin\n")
-
-        # Act
-        out = freeze_wrapper.board_out(path)
-
-        # Assert
-        self.assertEqual(
-            out, os.path.join(freeze_wrapper._REPO_ROOT, "micropython", "1.28", "X.bin"))
-
-    def test_NoOut_ReturnsNone(self):
-        # Arrange — left for the builder's own validation to report
-        path = self._config("freezer:\n  port: esp32\n")
-
-        # Act
-        out = freeze_wrapper.board_out(path)
-
-        # Assert
-        self.assertIsNone(out)
-
-    def test_NoFreezerBlock_ReturnsNone(self):
-        # Arrange
-        path = self._config("id: abc\n")
-
-        # Act
-        out = freeze_wrapper.board_out(path)
-
-        # Assert
-        self.assertIsNone(out)
-
-
-@mock.patch("tools.freeze.build.container_runtime", lambda explicit=None: "podman")
-class WrapperCliTest(unittest.TestCase):
-
-    def test_D1mini_FreezesFromSrcIntoTheRepoFirmwareDir(self):
-        # Arrange
-        src = os.path.join(freeze_wrapper._REPO_ROOT, "src")
-        out_dir = os.path.join(freeze_wrapper._REPO_ROOT, "micropython", "1.28")
-
-        # Act
-        result = CliRunner().invoke(
-            freeze_wrapper.main, ["--config", "d1mini", "--manifest-only"])
-
-        # Assert
-        self.assertEqual(result.exit_code, 0, result.output)
-        self.assertIn("-v {}:/project/src:ro".format(src), result.output)
-        self.assertIn("-v {}:/project/out".format(out_dir), result.output)
 
 
 if __name__ == "__main__":

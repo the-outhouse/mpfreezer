@@ -1,21 +1,18 @@
-"""click entry point for the freeze tool — build a custom frozen firmware.
+"""The `mpfreezer` command: build MicroPython firmware with modules frozen in.
 
-Generic: knows nothing about boards, envs or deploy (that's the ./freeze.py
-wrapper's job). The build spec comes from a root-level `freezer:` block in any
-YAML file, from the command line, or both, with flags overriding the file key
-by key (tools/freeze/config.py). Then: generate the manifest, the `_frozen`
+Knows nothing about any project's boards or deploy tooling: a wrapper (such as
+the Outhouse Framework's `freeze`) resolves those and calls build_firmware. The
+build spec comes from a root-level `freezer:` block in any YAML file, from the
+command line, or both, with flags overriding the file key by key (config.py). Then: generate the manifest, the `_frozen`
 presence marker and the build script -> run the containerised build -> drop the
 image at `out` and print the flash command. --manifest-only runs everything
 *except* the container build, so the whole tier is verifiable without a
 toolchain.
 
-This is the shape of the standalone mpfreezer package (docs/migration/mpfreezer.md),
-so nothing here may import tools.deploy or tools.frozen.
-
 Usage:
-    python -m tools.freeze.cli some.yaml --manifest-only
-    python -m tools.freeze.cli some.yaml --ref v1.28.1 --freeze lib
-    python -m tools.freeze.cli --port esp32 --board ESP32_GENERIC --ref v1.28.0 \\
+    mpfreezer build some.yaml --manifest-only
+    mpfreezer build some.yaml --ref v1.28.1 --freeze lib
+    mpfreezer build --port esp32 --board ESP32_GENERIC --ref v1.28.0 \\
         --image docker.io/espressif/idf:v5.5.1 --root tree --freeze lib --out fw.bin
 """
 
@@ -25,16 +22,23 @@ import tempfile
 
 import click
 
+from . import __version__
 from . import build as build_mod
 from . import config as freeze_config
 from . import manifest as manifest_mod
 from . import ports
 
-# Marker module baked into the firmware; deploy's read_frozen_manifest imports it.
+# Marker module baked into the firmware (manifest.marker_source).
 _MARKER = "_frozen.py"
 
 
-@click.command()
+@click.group()
+@click.version_option(__version__, prog_name="mpfreezer")
+def main():
+    """Build MicroPython firmware with your modules frozen in, in a container."""
+
+
+@main.command()
 @click.argument("config_file", required=False,
                 type=click.Path(exists=True, dir_okay=False))
 @click.option("--ref", "micropython_ref", default=None, metavar="REF",
@@ -56,9 +60,9 @@ _MARKER = "_frozen.py"
               help="Generate and print the manifest, marker, build script, and "
                    "container command; build nothing (the dry-run analogue).")
 @click.option("--runtime", default=None, metavar="NAME",
-              help="Container runtime (podman/docker). Default: $FREEZE_RUNTIME, "
+              help="Container runtime (podman/docker). Default: $MPFREEZER_RUNTIME, "
                    "else whichever is on PATH (podman preferred).")
-def main(config_file, manifest_only, runtime, **overrides):
+def build(config_file, manifest_only, runtime, **overrides):
     """Build MicroPython firmware with modules frozen in.
 
     Paths in CONFIG_FILE are relative to it; paths given as flags are relative
@@ -107,7 +111,7 @@ def build_firmware(config_file=None, overrides=None, manifest_only=False,
     except (build_mod.FreezeBuildError, ports.PortError) as e:
         raise click.ClickException(str(e))
 
-    work = tempfile.mkdtemp(prefix="pico-freeze-")
+    work = tempfile.mkdtemp(prefix="mpfreezer-")
     try:
         gen = _write_gen(work, entries, script, base)
         argv = build_mod.container_argv(

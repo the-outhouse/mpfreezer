@@ -2,7 +2,7 @@ import os
 import tempfile
 import unittest
 
-from tools.freeze import config as freeze_config
+from mpfreezer import config as freeze_config
 
 
 def _write(tmp, name, text):

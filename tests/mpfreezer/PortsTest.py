@@ -1,6 +1,6 @@
 import unittest
 
-from tools.freeze import ports
+from mpfreezer import ports
 
 # Trimmed from micropython v1.28.0 ports/esp32/lockfiles/dependencies.lock.esp32.
 # The `- name: idf` entries are other components' requirements, not the IDF pin.

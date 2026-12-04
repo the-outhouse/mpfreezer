@@ -1,6 +1,6 @@
 import unittest
 
-from tools.freeze import manifest
+from mpfreezer import manifest
 
 
 class RenderManifestTest(unittest.TestCase):
