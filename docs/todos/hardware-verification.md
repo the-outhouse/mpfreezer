@@ -1,9 +1,9 @@
 # Hardware verification
 
-**Status:** open (2026-12-04). rp2: **passed** on a Pico (RPI_PICO), built
-from the host-side cache (below). esp32: **passed** on a D1 mini with the
-in-container clone, which is now `--no-cache`; it still needs a pass on the
-cache (`build-cache.md`), the default build path.
+**Status:** open (2026-12-04). Both ports have **passed** on the host-side
+cache, the default build path (`build-cache.md`): rp2 on a Pico (RPI_PICO),
+esp32 on an ESP32-C5 and an ESP32-P4 (below). esp32 also passed on a D1 mini
+with the in-container clone, now `--no-cache`.
 
 The unit tests cover everything up to the container command. What they can't
 show is that the image builds in the chosen container and that the result
@@ -34,10 +34,31 @@ How to run each step: `docs/building.md`, with `examples/demo/`.
   an S3; the hint now reads the MCU (`esp32s3`, 0x0).
 - **Cache path**, 2026-12-04: RPI_PICO2_W v1.28.0 and ESP32_GENERIC_S3
   v1.28.0 built from cached worktrees (`build-cache.md`); RPI_PICO v1.29.0
-  did too, and passed (below).
+  and ESP32_GENERIC_C5 v1.28.0 did too, and passed (below). The S3 took
+  2m24s cold. No S3 board to flash.
 
 ## Passed
 
+- **esp32**, 2026-12-04: an ESP32-P4 (rev v1.3, so pre-rev3), ESP32_GENERIC_P4
+  with `variant: PRE_REV3`, MicroPython v1.29.0, `docker.io/espressif/idf:v5.5.2`
+  (from `dependencies.lock.esp32p4`), rootless podman, from the cache
+  (`examples/demo/esp32-p4.yaml`), 2m01s cold. Written at the printed 0x2000.
+  `os.uname().machine` was `Generic ESP32P4 with pre revision 3 chip with
+  ESP32-P4`; `['boot.py']`, `_frozen.MODULES` matched, `greet` and `where`
+  came from flash. It first failed in `make submodules` with "Missing required
+  kconfig option after retry", at v1.28.0 and v1.29.0, cached or not: the
+  idf images' idf-component-manager (2.4.x) can't resolve esp_hosted 2.7.0's
+  manifest (found in mpexec's notes). The build now upgrades it first
+  (`ports.py`). v1.28.0 has no `PRE_REV3` variant, so this board needs v1.29.0+.
+- **esp32**, 2026-12-04: an ESP32-C5 (ESP32-C5NR4 rev v1.0, native USB),
+  ESP32_GENERIC_C5, MicroPython v1.28.0, `docker.io/espressif/idf:v5.5.1`
+  (from `dependencies.lock.esp32c5`), rootless podman, built from the cache
+  after an S3 build of the same commit (`examples/demo/esp32-c5.yaml`), 2m44s.
+  `esptool erase-flash`, then the printed `--chip esp32c5 write-flash -z
+  0x2000` (from the board.json; before 2026-12-04 the hint would have said
+  0x0). The banner said `MicroPython v1.28.0` (the tag fix). `os.listdir('/')`
+  gave `['boot.py']`; `_frozen.MODULES` was `['greet', 'where.py']`;
+  `greet.hello()` and `where.FILE` (`'where.py'`) came from flash.
 - **rp2**, 2026-12-04: a Raspberry Pi Pico (RPI_PICO, RP2040), MicroPython
   v1.29.0 (commit 0fd6c573ea),
   `docker.io/micropython/build-micropython-arm:trixie`, rootless podman,

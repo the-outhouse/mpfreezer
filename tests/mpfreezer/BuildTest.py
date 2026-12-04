@@ -66,6 +66,17 @@ class RenderBuildScriptTest(unittest.TestCase):
         # Assert
         self.assertLess(script.index('. "$IDF_PATH/export.sh"'), script.index("git clone"))
 
+    def test_Esp32_UpgradesTheComponentManagerWithoutFailingOnIt(self):
+        # Act
+        script = self._script()
+
+        # Assert — the image's 2.4.x can't resolve esp_hosted 2.7.0 (the P4)
+        line = next(l for l in script.splitlines() if "idf-component-manager" in l)
+        self.assertIn('pip install -q -U "idf-component-manager>=2.5,<3"', line)
+        self.assertIn(" || ", line)  # offline, the build goes on with the image's
+        self.assertLess(script.index("export.sh"), script.index("idf-component-manager"))
+        self.assertLess(script.index("idf-component-manager"), script.index("submodules"))
+
     def test_SubmodulesAreFetchedForTheBoard(self):
         # Act / Assert — rp2's submodules target configures cmake for BOARD
         self.assertIn("make BOARD=ESP32_GENERIC submodules", self._script())
@@ -293,6 +304,15 @@ class RunTest(unittest.TestCase):
 
 
 class FlashHintTest(unittest.TestCase):
+
+    def test_Esp32_TheBoardsOffsetWins(self):
+        # Act / Assert — board.json's flash_offset, over the table
+        self.assertIn("-z 0x8000 ", build.flash_hint("esp32", "f.bin", "esp32s3", "0x8000"))
+
+    def test_Esp32c5_FlashesAt0x2000(self):
+        # Act / Assert — the fallback, for a board.json that doesn't say
+        self.assertIn("--chip esp32c5 ", build.flash_hint("esp32", "f.bin", "esp32c5"))
+        self.assertIn("-z 0x2000 ", build.flash_hint("esp32", "f.bin", "esp32c5"))
 
     def test_Esp32_FlashesAt0x1000(self):
         # Act / Assert

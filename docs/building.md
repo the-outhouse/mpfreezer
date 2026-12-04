@@ -9,6 +9,8 @@ the worked example: a package (`greet/`) and a module (`where.py`) under
 | `rp2-pico.yaml` | rp2 / RPI_PICO | v1.29.0 |
 | `rp2-pico2w.yaml` | rp2 / RPI_PICO2_W (has its own `manifest.py`) | v1.28.0 |
 | `esp32-s3.yaml` | esp32 / ESP32_GENERIC_S3 | v1.28.0 |
+| `esp32-c5.yaml` | esp32 / ESP32_GENERIC_C5 | v1.28.0 |
+| `esp32-p4.yaml` | esp32 / ESP32_GENERIC_P4, variant `PRE_REV3` (silicon before rev 3) | v1.29.0 |
 
 The versions differ on purpose, so a release is checked on more than one.
 
@@ -71,8 +73,10 @@ The build prints the command.
   the drive that appears.
 - **esp32**: `esptool --chip <mcu> --port <port> write-flash -z <offset> <bin>`.
   The offset depends on the chip: 0x1000 for esp32 and esp32s2, 0x2000 for
-  esp32p4, 0x0 for the rest (s3, c3, c6, ...). mpfreezer reads the MCU from
-  the board's `board.json` and fills both in. Erase first (`esptool
+  esp32c5 and esp32p4, 0x0 for the rest (s3, c3, c6, ...). mpfreezer reads
+  both from the board's `board.json` (`mcu`, `deploy_options.flash_offset`)
+  and fills them in. A board on native USB (S3, C3, C5, C6) shows up as
+  `/dev/ttyACM0`, not the `/dev/ttyUSB0` in the hint. Erase first (`esptool
   erase-flash`) when moving from a different firmware, so the first boot makes
   a fresh filesystem.
 

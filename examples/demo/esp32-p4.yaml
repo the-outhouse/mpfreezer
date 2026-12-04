@@ -1,0 +1,10 @@
+freezer:
+  micropython_ref: v1.29.0
+  port: esp32
+  board: ESP32_GENERIC_P4
+  variant: PRE_REV3        # P4 silicon before rev 3 (e.g. v1.3); drop it for rev 3+
+  root: src
+  out: firmware/ESP32_GENERIC_P4-PRE_REV3-v1.29.0-demo.bin
+  freeze:
+    - greet
+    - where.py

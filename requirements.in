@@ -5,3 +5,4 @@ mpyaml
 build           # tests/PackageTest.py, publish.yml
 hatchling
 mpremote        # checking a flashed board (docs/building.md)
+esptool         # flashing a built esp32 image (docs/building.md)

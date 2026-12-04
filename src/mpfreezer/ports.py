@@ -33,8 +33,18 @@ _RP2350_RISCV_IMAGE = "docker.io/micropython/build-micropython-rp2350riscv:lates
 
 # artifact: what ports/<port>/build-*/ holds when the build is done.
 # setup: shell lines run before the build (esp32's image needs its IDF env).
+# The espressif/idf images ship idf-component-manager 2.4.x, which can't
+# resolve esp_hosted 2.7.0's manifest (the P4's WiFi): "Missing required kconfig
+# option after retry". 2.5+ can. Upgraded in the throwaway container; offline,
+# or where the image's env isn't writable, the build carries on with the
+# image's own and only the P4 is known to need more.
+_ESP32_COMPONENT_MANAGER = (
+    'python -m pip install -q -U "idf-component-manager>=2.5,<3" '
+    '|| echo "mpfreezer: couldn\'t upgrade idf-component-manager; using the image\'s" >&2')
+
 _PORTS = {
-    "esp32": {"artifact": "firmware.bin", "setup": ['. "$IDF_PATH/export.sh"']},
+    "esp32": {"artifact": "firmware.bin",
+              "setup": ['. "$IDF_PATH/export.sh"', _ESP32_COMPONENT_MANAGER]},
     "rp2": {"artifact": "firmware.uf2", "setup": []},
 }
 
@@ -150,20 +160,50 @@ def resolve_image(port, board, variant, ref, explicit, fetch=None):
         "set image: to a fully-qualified esp-idf image".format(ref, lockfile))
 
 
+def flash_offset_from_board_json(text):
+    """The board.json's `deploy_options.flash_offset` as hex ("0x1000", "0x0"), or None.
+
+    MicroPython's own deploy instructions flash firmware.bin there.
+    """
+    try:
+        offset = json.loads(text).get("deploy_options", {}).get("flash_offset")
+        return hex(int(str(offset), 0)) if offset is not None else None
+    except (ValueError, AttributeError, TypeError):
+        return None
+
+
+def _esp32_board_json(board, ref, fetch):
+    board_json = (fetch or fetch_from_github)(
+        ref, "ports/esp32/boards/{}/board.json".format(board))
+    if board_json is None:
+        raise PortError("no esp32 board {!r} at micropython {}".format(board, ref))
+    return board_json
+
+
 def esp32_mcu(board, ref, fetch=None):
     """The MCU an esp32-port *board* is built for (esp32, esp32s3, ...), from its board.json.
 
     Raises PortError if the board doesn't exist at *ref* or names no mcu.
     """
-    fetch = fetch or fetch_from_github
-    board_json = fetch(ref, "ports/esp32/boards/{}/board.json".format(board))
-    if board_json is None:
-        raise PortError("no esp32 board {!r} at micropython {}".format(board, ref))
-    mcu = mcu_from_board_json(board_json)
+    mcu = mcu_from_board_json(_esp32_board_json(board, ref, fetch))
     if not mcu:
         raise PortError("ports/esp32/boards/{}/board.json at {} names no mcu".format(
             board, ref))
     return mcu
+
+
+def esp32_flash_target(board, ref, fetch=None):
+    """(mcu, offset) for flashing an esp32-port *board*, both from its board.json.
+
+    *offset* is None if the board.json doesn't say (flash_hint then goes by the
+    MCU). Raises PortError like esp32_mcu.
+    """
+    board_json = _esp32_board_json(board, ref, fetch)
+    mcu = mcu_from_board_json(board_json)
+    if not mcu:
+        raise PortError("ports/esp32/boards/{}/board.json at {} names no mcu".format(
+            board, ref))
+    return mcu, flash_offset_from_board_json(board_json)
 
 
 def read_from_checkout(tree):

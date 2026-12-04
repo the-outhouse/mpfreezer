@@ -1,0 +1,9 @@
+freezer:
+  micropython_ref: v1.28.0
+  port: esp32
+  board: ESP32_GENERIC_C5
+  root: src
+  out: firmware/ESP32_GENERIC_C5-v1.28.0-demo.bin
+  freeze:
+    - greet
+    - where.py

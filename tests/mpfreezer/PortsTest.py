@@ -202,6 +202,34 @@ class ResolveImageTest(unittest.TestCase):
                                 fetch=FakeFetch({}))
 
 
+class Esp32FlashTargetTest(unittest.TestCase):
+
+    def test_ReadsTheMcuAndTheFlashOffset(self):
+        # Arrange — as ESP32_GENERIC_C5's board.json has it
+        fetch = FakeFetch({"ports/esp32/boards/ESP32_GENERIC_C5/board.json":
+                           '{"mcu": "esp32c5", "deploy_options": {"flash_offset": "0x2000"}}'})
+
+        # Act / Assert
+        self.assertEqual(ports.esp32_flash_target("ESP32_GENERIC_C5", "v1.28.0", fetch),
+                         ("esp32c5", "0x2000"))
+
+    def test_ZeroOffset_IsSpelledAsHex(self):
+        # Arrange — the S3's board.json says "0"
+        fetch = FakeFetch({"ports/esp32/boards/ESP32_GENERIC_S3/board.json":
+                           '{"mcu": "esp32s3", "deploy_options": {"flash_offset": "0"}}'})
+
+        # Act / Assert
+        self.assertEqual(ports.esp32_flash_target("ESP32_GENERIC_S3", "v1.28.0", fetch),
+                         ("esp32s3", "0x0"))
+
+    def test_NoOffset_IsNone(self):
+        # Arrange
+        fetch = FakeFetch({"ports/esp32/boards/X/board.json": '{"mcu": "esp32"}'})
+
+        # Act / Assert
+        self.assertEqual(ports.esp32_flash_target("X", "v1.28.0", fetch), ("esp32", None))
+
+
 class Esp32McuTest(unittest.TestCase):
 
     def test_ReadsTheBoardJson(self):

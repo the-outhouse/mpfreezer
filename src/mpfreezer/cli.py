@@ -163,12 +163,12 @@ def _build(spec, name, runtime, manifest_only, micropython_dir, mount, how,
     # the esp-idf version MicroPython pins).
     image, image_how = ports.resolve_image(
         port, board_name, spec["variant"], ref, spec.get("image"), fetch=fetch)
-    mcu = None
+    mcu = offset = None
     if port == "esp32":
         try:
-            mcu = ports.esp32_mcu(board_name, ref, fetch)
+            mcu, offset = ports.esp32_flash_target(board_name, ref, fetch)
         except ports.PortError:
-            pass  # only the flash hint needs it, and it says what to fill in
+            pass  # only the flash hint needs them, and it says what to fill in
 
     work = tempfile.mkdtemp(prefix="mpfreezer-")
     try:
@@ -186,13 +186,13 @@ def _build(spec, name, runtime, manifest_only, micropython_dir, mount, how,
         click.echo("Building in {} ({}).".format(image, image_how))
 
         if manifest_only:
-            _report(gen, argv, port, out_path, mcu)
+            _report(gen, argv, port, out_path, mcu, offset)
             return
 
         os.makedirs(os.path.dirname(out_path), exist_ok=True)
         build_mod.run(argv, log=click.echo, on_interrupt=[runtime, "rm", "-f", container])
         click.echo("Built {}".format(os.path.relpath(out_path)))
-        click.echo("Flash it:  " + build_mod.flash_hint(port, out_path, mcu))
+        click.echo("Flash it:  " + build_mod.flash_hint(port, out_path, mcu, offset))
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -261,7 +261,7 @@ def _write_gen(work, entries, script, base_manifest):
     return gen
 
 
-def _report(gen, argv, port, out_path, mcu=None):
+def _report(gen, argv, port, out_path, mcu=None, offset=None):
     """Print the generated artifacts + commands for --manifest-only."""
     for name in ("manifest.py", _MARKER, "build.sh"):
         click.echo("\n----- gen/{} -----".format(name))
@@ -270,7 +270,7 @@ def _report(gen, argv, port, out_path, mcu=None):
     click.echo("\n----- container command -----")
     click.echo(" ".join(argv))
     click.echo("\n----- after build, flash with -----")
-    click.echo(build_mod.flash_hint(port, out_path, mcu))
+    click.echo(build_mod.flash_hint(port, out_path, mcu, offset))
     click.echo("\n--manifest-only: generated the above, built nothing.")
 
 

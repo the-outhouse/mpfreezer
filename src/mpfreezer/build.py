@@ -40,9 +40,11 @@ CONTAINER_OUT = "/project/out"      # output dir (rw) — the .bin lands here
 CONTAINER_MPY = "/project/micropython"  # --no-cache: the in-container clone
 
 # esp32-family flash offsets for MicroPython's firmware.bin, which starts with
-# the bootloader (MicroPython's download pages; esp-idf's
-# CONFIG_BOOTLOADER_OFFSET_IN_FLASH). Every other esp32 MCU uses 0x0.
-_ESP32_OFFSETS = {"esp32": "0x1000", "esp32s2": "0x1000", "esp32p4": "0x2000"}
+# the bootloader (esp-idf's CONFIG_BOOTLOADER_OFFSET_IN_FLASH). Only a fallback:
+# each board's board.json says (deploy_options.flash_offset), and that wins.
+# Every other esp32 MCU uses 0x0.
+_ESP32_OFFSETS = {"esp32": "0x1000", "esp32s2": "0x1000",
+                  "esp32c5": "0x2000", "esp32p4": "0x2000"}
 
 class FreezeBuildError(RuntimeError):
     """The container build failed or a port/image isn't supported."""
@@ -166,19 +168,19 @@ def container_argv(runtime, image, src_dir, gen_dir, out_dir,
     return argv + [image, "bash", script]
 
 
-def flash_hint(port, out_path, mcu=None):
+def flash_hint(port, out_path, mcu=None, offset=None):
     """A copy-pasteable flash command for the built image (check the serial port).
 
-    esp32 needs the board's *mcu* (esp32, esp32s3, ...) for the chip and the
-    offset; without it the hint says to fill them in. esptool v5 spelling.
+    esp32 needs the board's *mcu* (esp32, esp32s3, ...) for the chip, and its
+    *offset* (from board.json; else looked up by MCU); without an MCU the hint
+    says to fill them in. esptool v5 spelling.
     """
     if port == "esp32":
         if not mcu:
             return ("esptool --chip <mcu> --port /dev/ttyUSB0 write-flash -z <offset> {}"
-                    "   # 0x1000 for esp32/esp32s2, 0x2000 for esp32p4, else 0x0".format(
-                        out_path))
+                    "   # the board.json's flash_offset".format(out_path))
         return "esptool --chip {} --port /dev/ttyUSB0 write-flash -z {} {}".format(
-            mcu, _ESP32_OFFSETS.get(mcu, "0x0"), out_path)
+            mcu, offset or _ESP32_OFFSETS.get(mcu, "0x0"), out_path)
     if port == "rp2":
         return "Copy {} to the RP2 in BOOTSEL mode (it mounts as a USB drive).".format(
             out_path)

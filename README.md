@@ -95,11 +95,16 @@ A port not in the table is refused.
   them the board has no filesystem.
 - **Bytecode always fits the firmware.** The build compiles `mpy-cross` from
   the same tree, so there is no ABI to check.
+- **esp32 builds upgrade idf-component-manager** (to `>=2.5,<3`) in the
+  container first: the idf images' 2.4.x can't resolve the P4's `esp_hosted`.
+  If that fails (offline, say), the build carries on with the image's.
 - **The flash command fits the chip.** For esp32 the printed `esptool`
-  command takes the chip and offset from the board's MCU (0x1000 for esp32
-  and esp32s2, 0x2000 for esp32p4, 0x0 for the rest).
-- **Tested on hardware:** esp32 (a D1 mini, v1.28.0, built with
-  `--no-cache`) and rp2 (a Pico, v1.29.0, built from the cache).
+  command takes the chip and the offset from the board's `board.json` (its
+  `mcu` and `deploy_options.flash_offset`: 0x1000 for esp32 and esp32s2,
+  0x2000 for esp32c5 and esp32p4, 0x0 for the rest).
+- **Tested on hardware:** rp2 (a Pico, v1.29.0) and esp32 (a C5, v1.28.0;
+  a pre-rev3 P4, v1.29.0), built from the cache; esp32 also on a D1 mini
+  (v1.28.0, `--no-cache`).
 
 ## The `_frozen` marker
 
@@ -144,6 +149,8 @@ fetched, read those files from GitHub.
 ## Container runtime
 
 podman first, then docker. Pick one with `--runtime` or `$MPFREEZER_RUNTIME`.
+Every build so far has been under rootless podman; docker gets the same flags
+but isn't tested, and we don't plan to test it. Reports and fixes welcome.
 The root and the generated files are mounted read-only and the output
 directory read-write. SELinux label separation is turned off for the build
 container (`--security-opt label=disable`): on an enforcing host the container
@@ -151,8 +158,8 @@ can't read the mounts otherwise, and the alternative (`:z`) would relabel your
 directories permanently. The container runs with `--init`, and Ctrl-C removes
 it rather than leaving it to finish on its own. Under docker, a build that
 writes into the cache runs as your uid (`--user`, `HOME=/tmp`) so the cache
-stays yours; this hasn't been tried with the esp-idf image yet. Flashing is up to
-you; the build prints the command (`esptool` or copying the `.uf2`).
+stays yours. Flashing is up to you; the build prints the command (`esptool`
+or copying the `.uf2`).
 
 ## From Python
 

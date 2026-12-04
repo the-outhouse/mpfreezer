@@ -11,9 +11,9 @@ the `_frozen` marker) is out of scope here and lives in its own docs, e.g. its
 ## Current sketches
 
 - [hardware-verification.md](hardware-verification.md) — what has and hasn't
-  been built and flashed on a real board, per port. esp32 passed
-  2026-12-03 (in-container clone); rp2 passed 2026-12-04 (cache). esp32 on
-  the cache path is open.
+  been built and flashed on a real board, per port. Both ports passed on the
+  cache 2026-12-04 (rp2 on a Pico; esp32 on a C5 and a P4), and esp32 with
+  the in-container clone 2026-12-03.
 - [build-cache.md](build-cache.md) — a host-side MicroPython clone with a
   worktree per commit, so builds stop re-cloning. Planned and built
   2026-12-04; open: the commit in `_frozen`, shared submodules.

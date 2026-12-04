@@ -81,8 +81,9 @@ An esp32 worktree with its build dir is several hundred MB.
 **docker.** Rootless podman maps the container's root to the user, so the
 cache stays theirs. Rootful docker would leave root-owned files in it, so a
 cached build under docker runs as `--user <uid>:<gid>` with `HOME=/tmp`.
-Untested: the esp-idf image may need more than that. `--no-cache` keeps
-running as root, as before.
+Untested, and not going to be (2026-12-04: podman is what we use): the
+esp-idf image may need more than that. `--no-cache` keeps running as root, as
+before.
 
 ## Measured (2026-12-04, rootless podman, Fedora)
 
