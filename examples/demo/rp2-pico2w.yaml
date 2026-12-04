@@ -1,0 +1,9 @@
+freezer:
+  micropython_ref: v1.28.0
+  port: rp2
+  board: RPI_PICO2_W
+  root: src
+  out: firmware/RPI_PICO2_W-v1.28.0-demo.uf2
+  freeze:
+    - greet
+    - where.py
