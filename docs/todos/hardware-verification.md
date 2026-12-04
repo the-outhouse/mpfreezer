@@ -44,9 +44,10 @@ How to run each step: `docs/building.md`, with `examples/demo/`.
   built from the host-side cache (`examples/demo/rp2-pico.yaml`). Copied the
   `.uf2` in BOOTSEL mode. `os.listdir('/')` gave `[]` (a filesystem);
   `_frozen.MODULES` was `['greet', 'where.py']`; `greet.hello()` and
-  `where.FILE` (`'where.py'`) came from flash. The banner reads `MicroPython
-  0fd6c573ea`, not `v1.29.0`: the cache fetches the tag outside `refs/tags/`,
-  so `git describe` finds no tag (`build-cache.md`).
+  `where.FILE` (`'where.py'`) came from flash. The banner read `MicroPython
+  0fd6c573ea`, not `v1.29.0`: the cache fetched the tag outside `refs/tags/`,
+  so `git describe` found none. Fixed since (`build-cache.md`); the frozen
+  code is unaffected.
 - **esp32**, 2026-12-03: a D1 mini (ESP32_GENERIC), MicroPython v1.28.0,
   `docker.io/espressif/idf:v5.5.1`, rootless podman on an SELinux-enforcing
   Fedora host. Erase, then `write-flash -z 0x1000`; the first boot created the

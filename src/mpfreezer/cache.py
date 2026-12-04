@@ -10,6 +10,7 @@ Layout under the cache dir:
 
     micropython.git/          bare repo; fetches name MicroPython's GitHub URL
     refs/mpfreezer/<ref>      (in it) each ref as last fetched, for offline reuse
+    refs/tags/<ref>           (in it) the same, when the ref is an annotated tag
     worktrees/<sha>/          one checkout per commit; build dirs and submodules inside
     worktrees/<sha>.json      {"refs": [...], "last_used": <epoch>}
     worktrees/<sha>.lock      held for the whole build in that worktree
@@ -134,6 +135,17 @@ def _peel(git, repo, ref):
                git_dir=repo).strip()
 
 
+def _keep_tag(git, repo, ref, local):
+    """If *ref* fetched an annotated tag, store it as refs/tags/<ref> too.
+
+    MicroPython's build names itself with `git describe --tags`, which only
+    looks in refs/tags/: without this, a cached v1.29.0 calls itself by its
+    commit hash. Worktrees share the bare repo's refs, so they see it.
+    """
+    if git(["cat-file", "-t", local], git_dir=repo).strip() == "tag":
+        git(["update-ref", "refs/tags/" + ref, local], git_dir=repo)
+
+
 def resolve_commit(root, ref, git=None, log=print):
     """Fetch *ref* (depth 1) and return its commit.
 
@@ -155,6 +167,7 @@ def resolve_commit(root, ref, git=None, log=print):
         log("Warning: couldn't fetch micropython {}; building the copy fetched "
             "before, {} ({})".format(ref, sha[:12], e))
         return sha
+    _keep_tag(git, repo, ref, local)
     return _peel(git, repo, local)
 
 

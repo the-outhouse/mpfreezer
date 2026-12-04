@@ -9,10 +9,12 @@ _SHA = "0123456789abcdef0123456789abcdef01234567"
 
 
 class FakeGit:
-    """Records git calls; answers rev-parse with a commit; can fail a subcommand."""
+    """Records git calls; answers rev-parse with a commit and cat-file -t with
+    *kind* (what the fetched ref names); can fail a subcommand."""
 
-    def __init__(self, sha=_SHA, fail=(), make_worktree=True):
+    def __init__(self, sha=_SHA, fail=(), make_worktree=True, kind="commit"):
         self.sha = sha
+        self.kind = kind
         self.fail = set(fail)
         self.make_worktree = make_worktree
         self.calls = []
@@ -30,6 +32,8 @@ class FakeGit:
             open(os.path.join(path, ".git"), "w").close()
         if args[0] == "rev-parse":
             return self.sha + "\n"
+        if args[0] == "cat-file":
+            return self.kind + "\n"
         return ""
 
     def ran(self, *prefix):
@@ -116,6 +120,28 @@ class ResolveCommitTest(CacheTestCase):
                           "+v1.29.0:refs/mpfreezer/v1.29.0"])
         self.assertIn("--depth", git.ran("fetch")[0])
         self.assertEqual(git.ran("rev-parse")[0][-1], "refs/mpfreezer/v1.29.0^{commit}")
+
+    def test_AnnotatedTag_IsKeptUnderRefsTagsForTheVersionBanner(self):
+        # Arrange
+        git = FakeGit(kind="tag")
+
+        # Act
+        cache.resolve_commit(self.root, "v1.29.0", git)
+
+        # Assert — MicroPython's `git describe --tags` only looks in refs/tags/
+        self.assertEqual(git.ran("cat-file")[0], ["cat-file", "-t", "refs/mpfreezer/v1.29.0"])
+        self.assertEqual(git.ran("update-ref"),
+                         [["update-ref", "refs/tags/v1.29.0", "refs/mpfreezer/v1.29.0"]])
+
+    def test_Branch_IsNotMadeATag(self):
+        # Arrange
+        git = FakeGit(kind="commit")
+
+        # Act
+        cache.resolve_commit(self.root, "master", git)
+
+        # Assert
+        self.assertEqual(git.ran("update-ref"), [])
 
     def test_Offline_UsesTheRefFetchedBeforeAndWarns(self):
         # Arrange

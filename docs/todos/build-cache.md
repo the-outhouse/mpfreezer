@@ -33,6 +33,11 @@ worktrees/<sha>.lock      held for the whole build in that worktree
 - The ref is resolved by `git fetch --depth 1 <url> +<ref>:refs/mpfreezer/<ref>`,
   then peeled to a commit. Keyed by commit, not ref: a tag is fixed, but
   `master` moves, and a ref-keyed worktree would quietly reuse an old one.
+- An annotated tag is also stored as `refs/tags/<ref>`. MicroPython's build
+  names itself with `git describe --tags`, which only looks there: the first
+  cached rp2 build (2026-12-04) booted as `MicroPython 0fd6c573ea`, not
+  `v1.29.0`. Fixed the same day; `makeversionhdr.py` in a fresh worktree now
+  gives `v1.29.0`, and a branch isn't made a tag.
 - Offline, a ref fetched before is used from `refs/mpfreezer/<ref>`, with a
   warning (it may be stale for a branch).
 - `git worktree add --detach worktrees/<sha> <sha>` the first time; reused
@@ -113,9 +118,5 @@ against temp dirs.
 - **Submodules per worktree.** Each new worktree fetches its submodules again.
   `git submodule update --reference` against a shared store would stop that;
   worth it if many refs are kept.
-- **The version banner.** A cached build's MicroPython reports its commit
-  (`MicroPython 0fd6c573ea`), not `v1.29.0`: the ref is fetched into
-  `refs/mpfreezer/`, and `git describe` only looks at tags. Fetching a tag
-  into `refs/tags/<ref>` as well would fix it.
 - **Hardware.** rp2 passed on the cached path (2026-12-04); esp32 still needs
   a pass on it (`hardware-verification.md`).
