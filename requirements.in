@@ -4,3 +4,4 @@ mpyaml
 # Dev and test tooling
 build           # tests/PackageTest.py, publish.yml
 hatchling
+mpremote        # checking a flashed board (docs/building.md)

@@ -10,6 +10,8 @@ click==8.5.1
     # via -r requirements.in
 hatchling==1.33.0
     # via -r requirements.in
+mpremote==1.29.0
+    # via -r requirements.in
 mpyaml==0.1.0
     # via -r requirements.in
 packaging==26.4
@@ -18,10 +20,14 @@ packaging==26.4
     #   hatchling
 pathspec==1.1.1
     # via hatchling
+platformdirs==4.14.9
+    # via mpremote
 pluggy==1.7.0
     # via hatchling
 pyproject-hooks==1.3.3
     # via build
+pyserial==3.5
+    # via mpremote
 tomlkit==0.15.3
     # via hatchling
 trove-classifiers==2026.9.21.13

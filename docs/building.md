@@ -17,7 +17,7 @@ The versions differ on purpose, so a release is checked on more than one.
 You need podman or docker, and git (for the cache).
 
 ```shell
-pip install mpfreezer                 # or, working on mpfreezer itself:
+pip install mpfreezer mpremote        # mpremote for step 5; or, working on mpfreezer itself:
 pip install -r requirements.txt && pip install -e .
 ```
 
