@@ -16,7 +16,9 @@ the toolchains stay in the container.
 It belongs to the Outhouse Framework, a rapid development framework for a
 private network of things, and was split out of it. We built it for our own
 needs. Feel free to use it, but we might not post any more updates unless we
-need them for The Outhouse.
+need them for The Outhouse. There's also some special sauce in here for
+our own "mpexec" lib, but we don't imagine it will cause problems in general
+usage.
 
 **Not affiliated with the MicroPython project.**
 
