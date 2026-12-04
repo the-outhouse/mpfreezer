@@ -17,3 +17,7 @@ the `_frozen` marker) is out of scope here and lives in its own docs, e.g. its
 - [build-cache.md](build-cache.md) — a host-side MicroPython clone with a
   worktree per commit, so builds stop re-cloning. Planned and built
   2026-12-04; open: the commit in `_frozen`, shared submodules.
+- [fork-builds.md](fork-builds.md) — build MicroPython from another repo (a
+  fork with unreleased fixes) through a `micropython_repo:` key, and keep the
+  REPL banner under the 130 bytes a CP2102 console can take. Sketch,
+  2026-12-04.
