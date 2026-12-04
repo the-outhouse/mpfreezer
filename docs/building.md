@@ -1,0 +1,94 @@
+# Building a ROM
+
+From a spec to a board running your modules from flash. `examples/demo/` is
+the worked example: a package (`greet/`) and a module (`where.py`) under
+`src/`, and one spec per target.
+
+| Spec | Port / board | MicroPython |
+|---|---|---|
+| `rp2-pico.yaml` | rp2 / RPI_PICO | v1.29.0 |
+| `rp2-pico2w.yaml` | rp2 / RPI_PICO2_W (has its own `manifest.py`) | v1.28.0 |
+| `esp32-s3.yaml` | esp32 / ESP32_GENERIC_S3 | v1.28.0 |
+
+The versions differ on purpose, so a release is checked on more than one.
+
+## 1. Install
+
+You need podman or docker, and git (for the cache).
+
+```shell
+pip install mpfreezer                 # or, working on mpfreezer itself:
+pip install -r requirements.txt && pip install -e .
+```
+
+## 2. Check the spec
+
+```shell
+mpfreezer build examples/demo/rp2-pico.yaml --manifest-only
+```
+
+This prints the generated `manifest.py`, the `_frozen` marker, `build.sh`, the
+container command and the flash command, and builds nothing. It fetches
+nothing either, except the esp-idf lookup for an esp32 ref that isn't cached
+yet. Check:
+
+- the `freeze(...)` lines are what you meant, and come after the stock
+  `include(...)`;
+- `MODULES` lists your entries;
+- the image is the one you expect (for esp32, it says which lockfile chose it).
+
+## 3. Build
+
+```shell
+mpfreezer build examples/demo/rp2-pico.yaml
+```
+
+The image lands at the spec's `out:` (here `examples/demo/firmware/`, ignored
+by git). MicroPython comes from one of three places:
+
+- **The cache** (default). A bare clone and a worktree per commit under
+  `~/.cache/mpfreezer` (`$MPFREEZER_CACHE` or `$XDG_CACHE_HOME` to move it).
+  The first build of a commit fetches it, checks it out and fetches the port's
+  submodules; later builds of that commit reuse the tree and its build dir,
+  so they're incremental. A ref is resolved to its commit on every build, so a
+  branch picks up new commits; offline, the commit fetched last time is used,
+  with a warning.
+- **`--no-cache`**: clone inside the container and throw it away. Slower, but
+  nothing from an earlier build can leak in. Use it for a release image.
+- **`--micropython DIR`**: build your own checkout as it is, in place.
+
+`mpfreezer cache list` shows the worktrees and the refs built from them;
+`mpfreezer cache prune --older-than 30` (or `--all`) removes them. A worktree
+with an esp32 build dir is several hundred MB.
+
+Ctrl-C stops the build and removes its container.
+
+## 4. Flash
+
+The build prints the command.
+
+- **rp2**: hold BOOTSEL while plugging the board in, then copy the `.uf2` to
+  the drive that appears.
+- **esp32**: `esptool --chip <mcu> --port <port> write-flash -z <offset> <bin>`.
+  The offset depends on the chip: 0x1000 for esp32 and esp32s2, 0x2000 for
+  esp32p4, 0x0 for the rest (s3, c3, c6, ...). mpfreezer reads the MCU from
+  the board's `board.json` and fills both in. Erase first (`esptool
+  erase-flash`) when moving from a different firmware, so the first boot makes
+  a fresh filesystem.
+
+## 5. Check it on the board
+
+In a REPL (`mpremote`, say):
+
+```python
+import os; os.listdir('/')          # a filesystem: the stock manifest was included
+import _frozen; _frozen.MODULES     # ['greet', 'where.py']
+import greet; greet.hello()         # 'hello, world (from flash)'
+import where; where.FILE            # 'where.py' when frozen; '/where.py' if from the filesystem
+```
+
+If a module is also on the filesystem, the filesystem copy wins (the
+importer searches it first), so delete it before checking.
+
+For a port's first pass, record the board, ref, image and build mode in
+`docs/todos/hardware-verification.md`.

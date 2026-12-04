@@ -1,7 +1,7 @@
 """mpfreezer: build MicroPython firmware with your modules frozen in, in a container.
 
     from mpfreezer import build_firmware
-    build_firmware("freeze.yaml", {"ref": ...}, manifest_only=True)
+    build_firmware("freeze.yaml", {"micropython_ref": "v1.29.0"}, manifest_only=True)
 
 The command line is `mpfreezer build` (cli.py). Every image it builds also
 freezes a `_frozen` module whose MODULES lists the frozen entries; see the README.

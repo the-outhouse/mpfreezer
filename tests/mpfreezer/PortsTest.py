@@ -202,6 +202,43 @@ class ResolveImageTest(unittest.TestCase):
                                 fetch=FakeFetch({}))
 
 
+class Esp32McuTest(unittest.TestCase):
+
+    def test_ReadsTheBoardJson(self):
+        # Arrange
+        fetch = FakeFetch({"ports/esp32/boards/ESP32_GENERIC_S3/board.json":
+                           '{"mcu": "esp32s3"}'})
+
+        # Act / Assert
+        self.assertEqual(ports.esp32_mcu("ESP32_GENERIC_S3", "v1.28.0", fetch), "esp32s3")
+
+    def test_NoBoard_Raises(self):
+        # Act / Assert
+        with self.assertRaises(ports.PortError):
+            ports.esp32_mcu("NOPE", "v1.28.0", FakeFetch({}))
+
+
+class ReadFromCheckoutTest(unittest.TestCase):
+
+    def setUp(self):
+        import tempfile
+        self.tree = tempfile.mkdtemp(prefix="freeze-ports-test-")
+
+    def test_ReadsAFileInTheTree(self):
+        # Arrange
+        import os
+        os.makedirs(os.path.join(self.tree, "ports/esp32"))
+        with open(os.path.join(self.tree, "ports/esp32/x.txt"), "w") as f:
+            f.write("hi")
+
+        # Act / Assert — the ref is ignored: the tree is what it is
+        self.assertEqual(ports.read_from_checkout(self.tree)("any", "ports/esp32/x.txt"), "hi")
+
+    def test_MissingFile_IsNone(self):
+        # Act / Assert — like a 404 from GitHub
+        self.assertIsNone(ports.read_from_checkout(self.tree)("any", "ports/nope/board.json"))
+
+
 class BaseManifestSourceTest(unittest.TestCase):
 
     def test_PrefersTheBoardManifestElseThePorts(self):

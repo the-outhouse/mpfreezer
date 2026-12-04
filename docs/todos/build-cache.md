@@ -1,14 +1,117 @@
-# Build cache: a host-side clone with a worktree per ref
+# Build cache: a host-side clone with a worktree per commit
 
-**Status:** idea (2026-12-03). An optimisation; the in-container clone works.
+**Status:** built (2026-12-04), the default build path. Agreed: keep the
+in-container clone as `--no-cache`. Open: whether `_frozen` records the commit,
+and shared submodules (below).
 
-Every build clones MicroPython at the ref inside the container and fetches the
-port's submodules, which takes minutes and the network each time. Keep one
-clone on the host (under the user's cache dir), add a `git worktree` per ref,
-and mount the worktree into the container instead of cloning. The build script
-then skips the clone when the mount is present.
+## Why
 
-Open questions: where the cache lives and how it's pruned; whether the
-in-container build may write into the worktree (mpy-cross and port build dirs)
-or needs an overlay; and keeping the esp-idf detection on the same ref the
-worktree holds (it could read the worktree instead of fetching from GitHub).
+Every build cloned MicroPython at the ref inside the container, fetched the
+port's submodules and built mpy-cross, then threw it all away (`--rm`). An rp2
+build at v1.29.0 took 1m37s on 2026-12-04, nearly all of it clone, submodules
+and a cold `make`. It also needs the network every time, and the build tree
+can't be inspected afterwards.
+
+Moving the checkout to the host changes what a build does, so it lands before
+any more boards are flashed: hardware verification is per build path
+(`hardware-verification.md`).
+
+## The plan
+
+**One clone, a worktree per commit.** Under the cache dir
+(`$MPFREEZER_CACHE`, else `$XDG_CACHE_HOME/mpfreezer`, else
+`~/.cache/mpfreezer`):
+
+```
+micropython.git/          bare repo; fetches name the GitHub URL (no remote to break)
+worktrees/<sha>/          one checkout per commit, build dirs and submodules inside
+worktrees/<sha>.json      {"refs": [...], "last_used": ...} for `cache list`/`prune`
+lock                      held while fetching / adding a worktree
+worktrees/<sha>.lock      held for the whole build in that worktree
+```
+
+- The ref is resolved by `git fetch --depth 1 <url> +<ref>:refs/mpfreezer/<ref>`,
+  then peeled to a commit. Keyed by commit, not ref: a tag is fixed, but
+  `master` moves, and a ref-keyed worktree would quietly reuse an old one.
+- Offline, a ref fetched before is used from `refs/mpfreezer/<ref>`, with a
+  warning (it may be stale for a branch).
+- `git worktree add --detach worktrees/<sha> <sha>` the first time; reused
+  after.
+
+**Mounted read-write at its own host path.** A worktree's `.git` is a file
+pointing at `micropython.git/worktrees/<sha>` by absolute path, so the cache
+dir is mounted at the same path inside the container and git works there
+unchanged. The build writes into it (`mpy-cross/build`,
+`ports/<port>/build-<BOARD>[-<VARIANT>]`, the submodules), which is the point:
+the next build of the same commit is incremental. The frozen content is
+regenerated every build, so a changed `freeze:` list or source still lands.
+The build script skips the clone, marks the tree `safe.directory` (its files
+may belong to a different uid inside the container), and runs `make
+submodules` as before; it's a no-op once they're fetched.
+
+**The esp-idf lookup reads the worktree.** `resolve_image` already takes a
+`fetch(ref, path)`; for a cached build it reads the checkout instead of
+GitHub, so the image matches the tree exactly. The same read gives the MCU for
+the flash hint. `--manifest-only` prepares nothing: it uses the worktree if
+it's already there, else GitHub as before, and shows where the worktree would
+be.
+
+**`--micropython PATH`** builds an existing checkout as-is (someone working
+on MicroPython itself). Mounted at its own path read-write; mpfreezer doesn't
+fetch, check out or prune it. `micropython_ref` is still required by the spec
+and only used in names. It must be an ordinary clone, not a worktree (its
+gitdir wouldn't be mounted).
+
+**`--no-cache`** is the old path, unchanged: clone in the container, discard
+it. It's the clean-room build, and it's what passed on the D1 mini.
+
+**Locks.** `fcntl.flock` (no-op where it's missing). Two builds of the same
+commit queue; different commits build in parallel. `prune` skips a worktree
+whose lock is held.
+
+**`mpfreezer cache list` / `cache prune [--older-than DAYS | --all]`** show
+and remove worktrees (`git worktree remove --force`, then `worktree prune`).
+An esp32 worktree with its build dir is several hundred MB.
+
+**docker.** Rootless podman maps the container's root to the user, so the
+cache stays theirs. Rootful docker would leave root-owned files in it, so a
+cached build under docker runs as `--user <uid>:<gid>` with `HOME=/tmp`.
+Untested: the esp-idf image may need more than that. `--no-cache` keeps
+running as root, as before.
+
+## Measured (2026-12-04, rootless podman, Fedora)
+
+| Build | in-container clone | cache, cold | cache, warm |
+|---|---|---|---|
+| rp2 RPI_PICO, v1.29.0 | 1m37s | 1m53s | 2.7s |
+| esp32 ESP32_GENERIC_S3, v1.28.0 | — | 2m06s | 37s |
+
+- The warm rp2 image was byte-identical to the cold one. An edited frozen
+  source landed in the next warm build, and reverting it gave the original
+  bytes back.
+- The cold RPI_PICO2_W (v1.28.0) build fetched its own worktree and built.
+- esp32's component manager writes `ports/esp32/managed_components/` in the
+  worktree, as expected; it's shared by that commit's esp32 boards. `git
+  status` in the worktree stays clean (build output is ignored), and every
+  file belongs to the user.
+- 77 MB for the bare repo; about 230 MB for the two rp2 worktrees with their
+  build dirs.
+- Ctrl-C (SIGINT to the process group) and SIGTERM to mpfreezer each removed
+  the container. Only SIGKILL can still leave one running.
+
+## The seams
+
+`git` on the host (`cache.git`) joins `build.run` and
+`ports.fetch_from_github` as a seam that's mocked in tests. Paths, argv,
+the index files, the worktree file reader and the lock are plain code, tested
+against temp dirs.
+
+## Open
+
+- **Record the commit in `_frozen`?** e.g. `MICROPYTHON = '<sha>'` alongside
+  `MODULES`. Additive, but `_frozen` is the one contract. Not done.
+- **Submodules per worktree.** Each new worktree fetches its submodules again.
+  `git submodule update --reference` against a shared store would stop that;
+  worth it if many refs are kept.
+- **Hardware.** Re-verify esp32 on the cached path, and rp2 for the first time
+  (`hardware-verification.md`).

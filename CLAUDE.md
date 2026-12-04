@@ -22,8 +22,8 @@ repo (no `../pico2-boiler`): name its files as "the Outhouse Framework's
 `docs/...`". This repo is public: never copy a real board's config, id or
 credentials into a test or doc; invent values.
 
-It's a host tool: CPython 3.9+, depends on `click` and `mpyaml`. It runs no
-code on a board.
+It's a host tool: CPython 3.9+, depends on `click` and `mpyaml`, and needs git
+and podman or docker on the host. It runs no code on a board.
 
 ## Layout
 
@@ -36,20 +36,29 @@ code on a board.
     `build_spec` validation (required keys, unknown keys refused).
   - `manifest.py` — pure string generation of `manifest.py` and the
     `_frozen` marker; `validate_entries`.
-  - `ports.py` — the port table: images, esp-idf detection (the one network
-    boundary, `fetch_from_github`), the board-or-port base manifest, artifacts.
+  - `ports.py` — the port table: images, esp-idf detection (from a checkout,
+    or from GitHub through `fetch_from_github`), the board-or-port base
+    manifest, artifacts.
   - `build.py` — the build script, the container argv, the runtime choice,
-    and `run()`, the one seam that shells out.
+    the flash hint, and `run()`, the seam that runs the container (and removes
+    it on an interrupt).
+  - `cache.py` — the host-side MicroPython cache: a bare clone and a worktree
+    per commit, locks, `cache list`/`prune`. `run_git()` is its seam.
 - `tests/mpfreezer/*Test.py` — unittest suite, one file per module.
   `tests/PackageTest.py` checks the PyPI packages.
+- `examples/demo/` — a small tree and one spec per target, built by hand to
+  check a port (`docs/building.md`). Its `firmware/` output is ignored.
+- `docs/building.md` — building a ROM, spec to checked board.
 - `docs/design.md` — the design doc, moved from the Outhouse Framework's
   `docs/todos/freeze-tool.md`. `docs/notes/` — background. `docs/todos/` —
   one sketch per idea with a **Status:** line, indexed in
   `docs/todos/README.md`.
 
-Everything except `build.run()` and `ports.fetch_from_github` is pure and
-tested without a container or network: tests mock those two seams. Keep new
-code on the same side of that line.
+Everything except `build.run()`, `ports.fetch_from_github` and
+`cache.run_git()` is tested without a container, git or network: tests mock
+those three seams (the cache's file handling runs against temp dirs). Keep new
+code on the same side of that line. Tests that reach `build_firmware` set
+`$MPFREEZER_CACHE` to a temp dir, so they never touch the real cache.
 
 Tests are in Arrange / Act / Assert style (`# Arrange`, `# Act`, `# Assert`
 blocks, merged as `# Act / Assert` when they collapse) with
@@ -72,9 +81,11 @@ blocks, merged as `# Act / Assert` when they collapse) with
 
 ```shell
 pip install -r requirements.txt
+pip install -e .                 # so `mpfreezer` / `python -m mpfreezer` run from src/
 python tests/run_tests.py        # discovers tests/**/*Test.py
 python tests/run_tests.py -v
 python -m mpfreezer build some.yaml --manifest-only   # no container needed
+python -m mpfreezer build examples/demo/rp2-pico.yaml # a real build (docs/building.md)
 ```
 
 ## Releasing

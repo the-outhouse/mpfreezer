@@ -86,6 +86,28 @@ class RenderBuildScriptTest(unittest.TestCase):
         with self.assertRaises(ports.PortError):
             build.render_build_script("nrf", "PCA10040", "v1.28.0", "x.hex")
 
+    def test_MountedCheckout_SkipsTheCloneAndBuildsThere(self):
+        # Arrange
+        tree = "/home/u/.cache/mpfreezer/worktrees/abc"
+
+        # Act
+        script = build.render_build_script(
+            "rp2", "RPI_PICO", "v1.29.0", "p.uf2", micropython_dir=tree, clone=False)
+
+        # Assert — files in the mount may be another uid's inside the container
+        self.assertNotIn("git clone", script)
+        self.assertIn("safe.directory", script)
+        self.assertIn("make -C {}/mpy-cross".format(tree), script)
+        self.assertIn("cd {}/ports/rp2".format(tree), script)
+        self.assertLess(script.index("safe.directory"), script.index("submodules"))
+
+    def test_OddRef_IsQuotedForTheShell(self):
+        # Act
+        script = build.render_build_script("rp2", "RPI_PICO", "v1; rm -rf x", "p.uf2")
+
+        # Assert
+        self.assertIn("--branch 'v1; rm -rf x' ", script)
+
 
 class ContainerRuntimeTest(unittest.TestCase):
 
@@ -169,13 +191,133 @@ class ContainerArgvTest(unittest.TestCase):
         self.assertEqual(argv[1], "run")
         self.assertEqual(argv[-2:], ["bash", build.CONTAINER_GEN + "/build.sh"])
 
+    def test_HasAnInitSoSignalsReachTheBuild(self):
+        # Act / Assert — bash as PID 1 ignores SIGTERM
+        self.assertIn("--init", self._argv())
+
+    def test_Name_IsPassedForCleanup(self):
+        # Act
+        argv = build.container_argv("podman", "img", "/s", "/g", "/o", name="mpfreezer-1-ab")
+
+        # Assert
+        self.assertEqual(argv[argv.index("--name") + 1], "mpfreezer-1-ab")
+
+    def test_Micropython_MountsReadWriteAtItsOwnPath(self):
+        # Act
+        argv = build.container_argv("podman", "img", "/s", "/g", "/o",
+                                    micropython="/home/u/.cache/mpfreezer")
+
+        # Assert — a worktree's .git names its repo by absolute path
+        self.assertIn("/home/u/.cache/mpfreezer:/home/u/.cache/mpfreezer", argv)
+        self.assertLess(argv.index("/home/u/.cache/mpfreezer:/home/u/.cache/mpfreezer"),
+                        argv.index("img"))
+
+    def test_User_RunsAsItWithAWritableHome(self):
+        # Act
+        argv = build.container_argv("docker", "img", "/s", "/g", "/o", user="1000:1000")
+
+        # Assert
+        self.assertEqual(argv[argv.index("--user") + 1], "1000:1000")
+        self.assertEqual(argv[argv.index("-e") + 1], "HOME=/tmp")
+
+    def test_NoUser_RunsAsTheImageDefault(self):
+        # Act / Assert
+        self.assertNotIn("--user", self._argv())
+
+
+class ContainerUserTest(unittest.TestCase):
+
+    def test_Podman_NeedsNone(self):
+        # Act / Assert — rootless podman already maps root to the user
+        self.assertIsNone(build.container_user("podman"))
+
+    def test_Docker_RunsAsTheInvokingUser(self):
+        # Arrange
+        with mock.patch("os.getuid", return_value=1234, create=True), \
+             mock.patch("os.getgid", return_value=567, create=True):
+            # Act / Assert
+            self.assertEqual(build.container_user("docker"), "1234:567")
+
+
+class ContainerNameTest(unittest.TestCase):
+
+    def test_IsUniquePerCall(self):
+        # Act / Assert
+        self.assertNotEqual(build.container_name(), build.container_name())
+        self.assertTrue(build.container_name().startswith("mpfreezer-"))
+
+
+class RunTest(unittest.TestCase):
+
+    def test_Interrupted_RemovesTheContainerAndRaises(self):
+        # Arrange — the build is Ctrl-C'd while it runs
+        process = mock.Mock()
+        process.wait.side_effect = [KeyboardInterrupt, 130]
+        cleanup = ["podman", "rm", "-f", "mpfreezer-1-ab"]
+
+        # Act
+        with mock.patch("subprocess.Popen", return_value=process), \
+             mock.patch("subprocess.run") as run:
+            with self.assertRaises(build.FreezeBuildError) as caught:
+                build.run(["podman", "run"], log=lambda line: None, on_interrupt=cleanup)
+
+        # Assert
+        run.assert_called_once()
+        self.assertEqual(run.call_args[0][0], cleanup)
+        self.assertIn("interrupted", str(caught.exception))
+
+    def test_Failure_RaisesWithTheExitCode(self):
+        # Arrange
+        process = mock.Mock()
+        process.wait.return_value = 2
+
+        # Act / Assert
+        with mock.patch("subprocess.Popen", return_value=process):
+            with self.assertRaises(build.FreezeBuildError) as caught:
+                build.run(["podman", "run"], log=lambda line: None)
+        self.assertIn("exited 2", str(caught.exception))
+
+    def test_Success_RestoresTheSigtermHandler(self):
+        # Arrange
+        import signal
+        before = signal.getsignal(signal.SIGTERM)
+        process = mock.Mock()
+        process.wait.return_value = 0
+
+        # Act
+        with mock.patch("subprocess.Popen", return_value=process):
+            build.run(["podman", "run"], log=lambda line: None)
+
+        # Assert
+        self.assertEqual(signal.getsignal(signal.SIGTERM), before)
+
 
 class FlashHintTest(unittest.TestCase):
 
-    def test_Esp32_IsAnEsptoolCommand(self):
+    def test_Esp32_FlashesAt0x1000(self):
         # Act / Assert
+        self.assertEqual(
+            build.flash_hint("esp32", "/out/fw.bin", "esp32"),
+            "esptool --chip esp32 --port /dev/ttyUSB0 write-flash -z 0x1000 /out/fw.bin")
+
+    def test_Esp32s3_FlashesAt0x0(self):
+        # Act / Assert
+        self.assertEqual(
+            build.flash_hint("esp32", "/out/fw.bin", "esp32s3"),
+            "esptool --chip esp32s3 --port /dev/ttyUSB0 write-flash -z 0x0 /out/fw.bin")
+
+    def test_Esp32s2AndP4_HaveTheirOwnOffsets(self):
+        # Act / Assert
+        self.assertIn("-z 0x1000 ", build.flash_hint("esp32", "f.bin", "esp32s2"))
+        self.assertIn("-z 0x2000 ", build.flash_hint("esp32", "f.bin", "esp32p4"))
+
+    def test_Esp32UnknownMcu_SaysWhatToFillIn(self):
+        # Act
         hint = build.flash_hint("esp32", "/out/fw.bin")
-        self.assertIn("esptool.py", hint)
+
+        # Assert
+        self.assertIn("--chip <mcu>", hint)
+        self.assertIn("<offset>", hint)
         self.assertIn("/out/fw.bin", hint)
 
     def test_Rp2_DescribesBootselCopy(self):

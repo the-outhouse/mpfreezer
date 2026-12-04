@@ -5,16 +5,22 @@ Kept deliberately thin: everything that decides
 script, the `docker run` argv, the artifact name, the flash hint — is pure and
 unit-tested. run() is the one untestable seam that shells out to Docker.
 
-The build is hermetic and needs no board attached: it clones MicroPython at the
-config's `micropython_ref` inside the container, builds mpy-cross and the port
-with `FROZEN_MANIFEST` pointing at the generated manifest, and drops the flashable
-image into the mounted output dir. Flashing stays a separate, deliberate step
+The build needs no board attached. MicroPython comes from the host-side cache
+(cache.py: a worktree per commit, mounted read-write at its own host path), from
+the user's own checkout (--micropython), or with --no-cache is cloned at the
+config's `micropython_ref` inside the container and discarded. The build makes
+mpy-cross and the port with `FROZEN_MANIFEST` pointing at the generated manifest,
+and drops the flashable image into the mounted output dir. Flashing stays a separate, deliberate step
 (flash_hint prints the command). See docs/design.md.
 """
 
 import os
+import secrets
+import shlex
 import shutil
+import signal
 import subprocess
+import threading
 
 from . import ports
 
@@ -30,7 +36,12 @@ _RUNTIME_CANDIDATES = ("podman", "docker")
 CONTAINER_SRC = "/project/src"      # repo src/ (ro) — base for freezer.freeze
 CONTAINER_GEN = "/project/gen"      # generated manifest.py + _frozen.py + build.sh (ro)
 CONTAINER_OUT = "/project/out"      # output dir (rw) — the .bin lands here
-CONTAINER_MPY = "/project/micropython"  # MicroPython checkout (container-only)
+CONTAINER_MPY = "/project/micropython"  # --no-cache: the in-container clone
+
+# esp32-family flash offsets for MicroPython's firmware.bin, which starts with
+# the bootloader (MicroPython's download pages; esp-idf's
+# CONFIG_BOOTLOADER_OFFSET_IN_FLASH). Every other esp32 MCU uses 0x0.
+_ESP32_OFFSETS = {"esp32": "0x1000", "esp32s2": "0x1000", "esp32p4": "0x2000"}
 
 class FreezeBuildError(RuntimeError):
     """The container build failed or a port/image isn't supported."""
@@ -58,12 +69,16 @@ def container_runtime(explicit=None):
         "$MPFREEZER_RUNTIME to the one to use.")
 
 
-def render_build_script(port, board, micropython_ref, out_basename, variant=None):
+def render_build_script(port, board, micropython_ref, out_basename, variant=None,
+                        micropython_dir=CONTAINER_MPY, clone=True):
     """Return the bash script (pure text) the container runs to build the image.
 
-    Clones MicroPython at *micropython_ref*, builds mpy-cross, fetches the
-    port's submodules for *board*, builds the port with the generated
-    FROZEN_MANIFEST, then copies the flashable artifact to the mounted output
+    With *clone*, clones MicroPython at *micropython_ref* into *micropython_dir*;
+    without, *micropython_dir* is a mounted checkout (the cache's worktree or the
+    user's), marked safe.directory since its files may belong to another uid in
+    the container. Then builds mpy-cross, fetches the port's submodules for
+    *board* (a no-op once fetched), builds the port with the generated
+    FROZEN_MANIFEST, and copies the flashable artifact to the mounted output
     dir under *out_basename* (the exact `out:` filename, so no host-side rename
     is needed). *variant* adds BOARD_VARIANT=, which also moves the build dir
     to build-<board>-<variant> (ports/<port>/Makefile: `BUILD ?=
@@ -77,11 +92,15 @@ def render_build_script(port, board, micropython_ref, out_basename, variant=None
     build_dir = "build-{}-{}".format(board, variant) if variant else "build-" + board
     lines = ["#!/usr/bin/env bash", "set -euo pipefail"]
     lines += ports.setup(port)
+    mpy = shlex.quote(micropython_dir)
+    if clone:
+        lines.append("git clone --depth 1 --branch {} {} {}".format(
+            shlex.quote(micropython_ref), ports.MICROPYTHON_REPO, mpy))
+    else:
+        lines.append("git config --global --add safe.directory '*'")
     lines += [
-        "git clone --depth 1 --branch {} {} {}".format(
-            micropython_ref, ports.MICROPYTHON_REPO, CONTAINER_MPY),
-        "make -C {}/mpy-cross".format(CONTAINER_MPY),
-        "cd {}/ports/{}".format(CONTAINER_MPY, port),
+        "make -C {}/mpy-cross".format(mpy),
+        "cd {}/ports/{}".format(mpy, port),
         "make {} submodules".format(board_args),
         "make {} FROZEN_MANIFEST={}/manifest.py".format(board_args, CONTAINER_GEN),
         "cp {}/{} {}/{}".format(build_dir, artifact, CONTAINER_OUT, out_basename),
@@ -89,14 +108,37 @@ def render_build_script(port, board, micropython_ref, out_basename, variant=None
     return "\n".join(lines) + "\n"
 
 
+def container_name():
+    """A unique name for the build container, so an interrupt can remove it."""
+    return "mpfreezer-{}-{}".format(os.getpid(), secrets.token_hex(3))
+
+
+def container_user(runtime):
+    """The --user a build writing into a host checkout runs as, or None.
+
+    Rootless podman maps the container's root to the invoking user, so files it
+    writes are already theirs. Rootful docker doesn't, and would leave root-owned
+    files in the user's cache: run as their uid/gid there.
+    """
+    if runtime == "docker" and hasattr(os, "getuid"):
+        return "{}:{}".format(os.getuid(), os.getgid())
+    return None
+
+
 def container_argv(runtime, image, src_dir, gen_dir, out_dir,
-                   script_container_path=None):
+                   script_container_path=None, micropython=None, user=None,
+                   name=None):
     """Return the `<runtime> run` argv mounting the build's inputs and output.
 
     *runtime* is "podman" or "docker" (see container_runtime) — identical flags
     for this run / -v / --rm subset. *src_dir* / *gen_dir* mount read-only (the
     source and generated files are inputs the build must not mutate); *out_dir*
-    mounts read-write for the artifact. Runs the generated build.sh from the gen
+    mounts read-write for the artifact. *micropython*, if given, is a host dir
+    (the cache root, or the user's checkout) mounted read-write at its own path,
+    so a worktree's absolute `.git` link still resolves. *user* runs the build
+    as that uid:gid, with HOME=/tmp. *name* names the container so run() can
+    remove it on an interrupt; `--init` gives it an init that forwards signals
+    (bash as PID 1 ignores SIGTERM). Runs the generated build.sh from the gen
     mount.
 
     SELinux label separation is turned off for this one container
@@ -107,35 +149,66 @@ def container_argv(runtime, image, src_dir, gen_dir, out_dir,
     a no-op where SELinux is off, and both podman and docker accept it.
     """
     script = script_container_path or (CONTAINER_GEN + "/build.sh")
-    return [
-        runtime, "run", "--rm",
-        "--security-opt", "label=disable",
+    argv = [runtime, "run", "--rm", "--init"]
+    if name:
+        argv += ["--name", name]
+    argv += ["--security-opt", "label=disable"]
+    if user:
+        argv += ["--user", user, "-e", "HOME=/tmp"]
+    argv += [
         "-v", "{}:{}:ro".format(src_dir, CONTAINER_SRC),
         "-v", "{}:{}:ro".format(gen_dir, CONTAINER_GEN),
         "-v", "{}:{}".format(out_dir, CONTAINER_OUT),
-        image,
-        "bash", script,
     ]
+    if micropython:
+        argv += ["-v", "{}:{}".format(micropython, micropython)]
+    return argv + [image, "bash", script]
 
 
-def flash_hint(port, out_path):
-    """A copy-pasteable flash command for the built image (verify chip/port first)."""
+def flash_hint(port, out_path, mcu=None):
+    """A copy-pasteable flash command for the built image (check the serial port).
+
+    esp32 needs the board's *mcu* (esp32, esp32s3, ...) for the chip and the
+    offset; without it the hint says to fill them in. esptool v5 spelling.
+    """
     if port == "esp32":
-        return (
-            "esptool.py --chip esp32 --port /dev/ttyUSB0 write_flash -z "
-            "0x1000 {}   # confirm the chip variant + offset for your board".format(
-                out_path))
+        if not mcu:
+            return ("esptool --chip <mcu> --port /dev/ttyUSB0 write-flash -z <offset> {}"
+                    "   # 0x1000 for esp32/esp32s2, 0x2000 for esp32p4, else 0x0".format(
+                        out_path))
+        return "esptool --chip {} --port /dev/ttyUSB0 write-flash -z {} {}".format(
+            mcu, _ESP32_OFFSETS.get(mcu, "0x0"), out_path)
     if port == "rp2":
         return "Copy {} to the RP2 in BOOTSEL mode (it mounts as a USB drive).".format(
             out_path)
     return "Flash {} to the board with your port's usual tool.".format(out_path)
 
 
-def run(argv, log=print):
-    """Run the container build (the untestable boundary). Raises on failure."""
+def run(argv, log=print, on_interrupt=None):
+    """Run the container build (the untestable boundary). Raises on failure.
+
+    On Ctrl-C or SIGTERM, runs *on_interrupt* (e.g. `podman rm -f <name>`) so
+    the container doesn't outlive us, then raises FreezeBuildError.
+    """
     log("Running: " + " ".join(argv))
-    result = subprocess.run(argv)
-    if result.returncode != 0:
+    previous = None
+    if threading.current_thread() is threading.main_thread():
+        def _terminate(signum, frame):
+            raise KeyboardInterrupt
+        previous = signal.signal(signal.SIGTERM, _terminate)
+    try:
+        process = subprocess.Popen(argv)
+        try:
+            returncode = process.wait()
+        except KeyboardInterrupt:
+            if on_interrupt:
+                log("Interrupted: stopping the build container.")
+                subprocess.run(on_interrupt, stdout=subprocess.DEVNULL)
+            process.wait()
+            raise FreezeBuildError("build interrupted")
+    finally:
+        if previous is not None:
+            signal.signal(signal.SIGTERM, previous)
+    if returncode != 0:
         raise FreezeBuildError(
-            "container build exited {} — see the output above".format(
-                result.returncode))
+            "container build exited {} — see the output above".format(returncode))

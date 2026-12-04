@@ -10,8 +10,8 @@ own frozen modules back in.
 mpfreezer does that in a container. You give it a build spec (MicroPython ref,
 port, board), a root directory, the paths under that root to freeze, and an
 output path. It generates the manifest, runs the build, and copies the
-firmware out. Nothing is installed on the host except a container runtime
-(podman or docker).
+firmware out. The host needs a container runtime (podman or docker) and git;
+the toolchains stay in the container.
 
 It belongs to the Outhouse Framework, a rapid development framework for a
 private network of things, and was split out of it. We built it for our own
@@ -28,7 +28,12 @@ mpfreezer build freeze.yaml --ref v1.28.1      # the file, with one key overridd
 mpfreezer build --port esp32 --board ESP32_GENERIC --ref v1.28.0 \
     --root ./tree --freeze lib --freeze microdot --out fw.bin   # no file at all
 mpfreezer build freeze.yaml --manifest-only    # print what it would run; build nothing
+mpfreezer build freeze.yaml --no-cache         # clone MicroPython in the container instead
+mpfreezer cache list                           # the cached MicroPython checkouts
 ```
+
+[docs/building.md](docs/building.md) walks through a build from spec to a
+checked board, with `examples/demo/` as the example.
 
 ## The spec
 
@@ -90,8 +95,12 @@ A port not in the table is refused.
   them the board has no filesystem.
 - **Bytecode always fits the firmware.** The build compiles `mpy-cross` from
   the same tree, so there is no ABI to check.
-- **Tested on hardware:** esp32 (a D1 mini, v1.28.0). rp2 is generated but
-  has not been built yet; treat it as untested until a release says otherwise.
+- **The flash command fits the chip.** For esp32 the printed `esptool`
+  command takes the chip and offset from the board's MCU (0x1000 for esp32
+  and esp32s2, 0x2000 for esp32p4, 0x0 for the rest).
+- **Tested on hardware:** esp32 (a D1 mini, v1.28.0, built in the container).
+  rp2 builds (RPI_PICO, v1.29.0) but hasn't been flashed yet; treat it as
+  untested until a release says otherwise.
 
 ## The `_frozen` marker
 
@@ -110,6 +119,29 @@ modules to the filesystem. (A filesystem copy would shadow the frozen one: the
 importer searches the filesystem first.) This is mpfreezer's one contract with
 other tools, and it is versioned with mpfreezer.
 
+## Where MicroPython comes from
+
+By default, from a cache on the host: one bare clone and a `git worktree`
+per commit, under `$MPFREEZER_CACHE`, else `$XDG_CACHE_HOME/mpfreezer`, else
+`~/.cache/mpfreezer`. Each build fetches the ref (depth 1) and resolves it to
+a commit, so a branch moves on and a tag stays put; offline, the commit
+fetched last time is used, with a warning. The worktree is mounted read-write
+into the container at its own path, and the build leaves its submodules and
+build dir there, so the next build of that commit is incremental. Builds of
+the same commit queue behind a lock. `mpfreezer cache list` shows the
+worktrees; `mpfreezer cache prune --older-than DAYS` (or `--all`) removes
+them.
+
+- `--no-cache` clones MicroPython at the ref inside the container and throws
+  it away: the clean-room build, slower and online every time.
+- `--micropython DIR` builds your own checkout as it is, in place (an ordinary
+  clone, not a worktree). `micropython_ref` is still required but only names
+  things.
+
+The esp-idf image is chosen from the checkout being built, so it matches the
+tree exactly. Only `--no-cache`, and `--manifest-only` before a ref has been
+fetched, read those files from GitHub.
+
 ## Container runtime
 
 podman first, then docker. Pick one with `--runtime` or `$MPFREEZER_RUNTIME`.
@@ -117,8 +149,10 @@ The root and the generated files are mounted read-only and the output
 directory read-write. SELinux label separation is turned off for the build
 container (`--security-opt label=disable`): on an enforcing host the container
 can't read the mounts otherwise, and the alternative (`:z`) would relabel your
-directories permanently. The build clones MicroPython at the ref inside the
-container, so it needs network access and no local checkout. Flashing is up to
+directories permanently. The container runs with `--init`, and Ctrl-C removes
+it rather than leaving it to finish on its own. Under docker, a build that
+writes into the cache runs as your uid (`--user`, `HOME=/tmp`) so the cache
+stays yours; this hasn't been tried with the esp-idf image yet. Flashing is up to
 you; the build prints the command (`esptool` or copying the `.uf2`).
 
 ## From Python
@@ -131,7 +165,8 @@ build_firmware("freeze.yaml", {"root": "/path/to/tree", "out": "/path/to/fw.bin"
 
 The second argument holds the same overrides as the flags, keyed by spec name
 (`micropython_ref`, `port`, `board`, `variant`, `image`, `root`, `out`,
-`freeze`). Errors are raised as `click.ClickException`.
+`freeze`). `manifest_only=`, `runtime=`, `no_cache=` and `micropython=` match
+the other flags. Errors are raised as `click.ClickException`.
 
 ## Thanks
 

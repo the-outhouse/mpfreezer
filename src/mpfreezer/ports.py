@@ -11,12 +11,15 @@ each port builds in and reads the esp-idf version from the MicroPython tree
 itself. We read the same files, but fetched at the requested ref rather than from
 a local checkout, because our build clones MicroPython inside the container.
 
-`fetch(ref, path)` is the one network boundary: it returns the text of a file in
-the MicroPython repo at *ref*, or None if there's no such file. Everything else
-here is pure and unit-tested with a fake fetch.
+`fetch(ref, path)` returns the text of a file in the MicroPython repo at *ref*,
+or None if there's no such file. `fetch_from_github` is the one network
+boundary; `read_from_checkout` reads a local tree instead (a cached build reads
+its own worktree, so the image matches the tree exactly). Everything else here
+is pure and unit-tested with a fake fetch.
 """
 
 import json
+import os
 import re
 import urllib.error
 import urllib.request
@@ -131,13 +134,7 @@ def resolve_image(port, board, variant, ref, explicit, fetch=None):
         return _ARM_IMAGE, "the rp2 build image"
 
     fetch = fetch or fetch_from_github
-    board_json = fetch(ref, "ports/esp32/boards/{}/board.json".format(board))
-    if board_json is None:
-        raise PortError("no esp32 board {!r} at micropython {}".format(board, ref))
-    mcu = mcu_from_board_json(board_json)
-    if not mcu:
-        raise PortError("ports/esp32/boards/{}/board.json at {} names no mcu".format(
-            board, ref))
+    mcu = esp32_mcu(board, ref, fetch)
 
     lockfile = "ports/esp32/lockfiles/dependencies.lock.{}".format(mcu)
     version = idf_from_lockfile(fetch(ref, lockfile) or "")
@@ -151,6 +148,37 @@ def resolve_image(port, board, variant, ref, explicit, fetch=None):
     raise PortError(
         "can't tell which esp-idf micropython {} needs (no {} or IDF_NEWEST_VER); "
         "set image: to a fully-qualified esp-idf image".format(ref, lockfile))
+
+
+def esp32_mcu(board, ref, fetch=None):
+    """The MCU an esp32-port *board* is built for (esp32, esp32s3, ...), from its board.json.
+
+    Raises PortError if the board doesn't exist at *ref* or names no mcu.
+    """
+    fetch = fetch or fetch_from_github
+    board_json = fetch(ref, "ports/esp32/boards/{}/board.json".format(board))
+    if board_json is None:
+        raise PortError("no esp32 board {!r} at micropython {}".format(board, ref))
+    mcu = mcu_from_board_json(board_json)
+    if not mcu:
+        raise PortError("ports/esp32/boards/{}/board.json at {} names no mcu".format(
+            board, ref))
+    return mcu
+
+
+def read_from_checkout(tree):
+    """A fetch(ref, path) that reads a MicroPython checkout at *tree* instead of GitHub.
+
+    The ref is ignored: the checkout is whatever it is. Returns None for a
+    missing file, like fetch_from_github's 404.
+    """
+    def fetch(ref, path, timeout=None):
+        try:
+            with open(os.path.join(tree, path), encoding="utf-8") as f:
+                return f.read()
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+    return fetch
 
 
 def fetch_from_github(ref, path, timeout=15):
