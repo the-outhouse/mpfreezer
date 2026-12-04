@@ -101,7 +101,7 @@ running as root, as before.
 
 ## The seams
 
-`git` on the host (`cache.git`) joins `build.run` and
+`git` on the host (`cache.run_git`) joins `build.run` and
 `ports.fetch_from_github` as a seam that's mocked in tests. Paths, argv,
 the index files, the worktree file reader and the lock are plain code, tested
 against temp dirs.

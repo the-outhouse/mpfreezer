@@ -22,8 +22,8 @@ path), so the build writes into it and the next build of that commit is
 incremental. See docs/todos/build-cache.md.
 
 `run_git()` is the seam that shells out; every function that runs git takes a
-`git` parameter defaulting to it, so tests pass a fake (or patch run_git). Everything else is file handling, tested
-against temp dirs.
+`git` parameter defaulting to it, so tests pass a fake (or patch run_git).
+Everything else is file handling, tested against temp dirs.
 """
 
 import contextlib

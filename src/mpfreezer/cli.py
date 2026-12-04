@@ -7,9 +7,9 @@ command line, or both, with flags overriding the file key by key (config.py).
 Then: check MicroPython out in the host-side cache (cache.py; or --no-cache,
 --micropython) -> generate the manifest, the `_frozen` presence marker and the
 build script -> run the containerised build -> drop the image at `out` and
-print the flash command. `mpfreezer cache list|prune` manage the cache. --manifest-only runs everything
-*except* the container build, so the whole tier is verifiable without a
-toolchain.
+print the flash command. `mpfreezer cache list|prune` manage the cache.
+--manifest-only runs everything *except* the container build, so the whole
+tier is verifiable without a toolchain.
 
 Usage:
     mpfreezer build some.yaml --manifest-only

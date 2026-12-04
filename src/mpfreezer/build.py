@@ -1,17 +1,18 @@
 """Assemble and run the containerised frozen-firmware build.
 
-Kept deliberately thin: everything that decides
-*what* to run — the container-internal paths the manifest freezes from, the build
-script, the `docker run` argv, the artifact name, the flash hint — is pure and
-unit-tested. run() is the one untestable seam that shells out to Docker.
+Kept deliberately thin: everything that decides *what* to run — the
+container-internal paths the manifest freezes from, the build script, the
+`<runtime> run` argv, the artifact name, the flash hint — is pure and
+unit-tested. run() is the seam that runs the container.
 
 The build needs no board attached. MicroPython comes from the host-side cache
-(cache.py: a worktree per commit, mounted read-write at its own host path), from
-the user's own checkout (--micropython), or with --no-cache is cloned at the
-config's `micropython_ref` inside the container and discarded. The build makes
-mpy-cross and the port with `FROZEN_MANIFEST` pointing at the generated manifest,
-and drops the flashable image into the mounted output dir. Flashing stays a separate, deliberate step
-(flash_hint prints the command). See docs/design.md.
+(cache.py: a worktree per commit, mounted read-write at its own host path),
+from the user's own checkout (--micropython), or with --no-cache is cloned at
+the config's `micropython_ref` inside the container and discarded. The build
+makes mpy-cross and the port with `FROZEN_MANIFEST` pointing at the generated
+manifest, and drops the flashable image into the mounted output dir. Flashing
+stays a separate, deliberate step (flash_hint prints the command). See
+docs/design.md.
 """
 
 import os
