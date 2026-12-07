@@ -73,10 +73,12 @@ def container_runtime(explicit=None):
 
 
 def render_build_script(port, board, micropython_ref, out_basename, variant=None,
-                        micropython_dir=CONTAINER_MPY, clone=True):
+                        micropython_dir=CONTAINER_MPY, clone=True,
+                        repo=ports.MICROPYTHON_REPO):
     """Return the bash script (pure text) the container runs to build the image.
 
-    With *clone*, clones MicroPython at *micropython_ref* into *micropython_dir*;
+    With *clone*, clones MicroPython at *micropython_ref* from *repo* (a URL:
+    the container can't see a path on the host) into *micropython_dir*;
     without, *micropython_dir* is a mounted checkout (the cache's worktree or the
     user's), marked safe.directory since its files may belong to another uid in
     the container. Then builds mpy-cross, fetches the port's submodules for
@@ -98,7 +100,7 @@ def render_build_script(port, board, micropython_ref, out_basename, variant=None
     mpy = shlex.quote(micropython_dir)
     if clone:
         lines.append("git clone --depth 1 --branch {} {} {}".format(
-            shlex.quote(micropython_ref), ports.MICROPYTHON_REPO, mpy))
+            shlex.quote(micropython_ref), shlex.quote(repo), mpy))
     else:
         lines.append("git config --global --add safe.directory '*'")
     lines += [
