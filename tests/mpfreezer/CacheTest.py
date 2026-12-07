@@ -12,11 +12,12 @@ _KEY = cache.repo_key(_UPSTREAM)
 
 
 class FakeGit:
-    """Records git calls; answers rev-parse with a commit, cat-file -t with
-    *kind* (what the fetched ref names) and status with *status*; can fail a
-    subcommand. With *refs* ({ref: sha}), rev-parse knows only those."""
+    """Records git calls; answers rev-parse with a commit and status with
+    *status*; can fail a subcommand. A fetch writes FETCH_HEAD naming the ref
+    as a *kind* ("tag" or "branch"). With *refs* ({ref: sha}), rev-parse knows
+    only those."""
 
-    def __init__(self, sha=_SHA, fail=(), make_worktree=True, kind="commit",
+    def __init__(self, sha=_SHA, fail=(), make_worktree=True, kind="branch",
                  refs=None, status=""):
         self.sha = sha
         self.kind = kind
@@ -34,6 +35,11 @@ class FakeGit:
             raise cache.CacheError("git {}: offline".format(args[0]))
         if args[0] == "status":
             return self.status
+        if args[0] == "fetch":
+            ref = args[-1][1:].split(":")[0]
+            os.makedirs(git_dir, exist_ok=True)
+            with open(os.path.join(git_dir, "FETCH_HEAD"), "w") as f:
+                f.write("{}\t\t{} '{}' of {}\n".format(self.sha, self.kind, ref, args[-2]))
         if args[0] == "init":
             os.makedirs(args[-1], exist_ok=True)
             open(os.path.join(args[-1], "HEAD"), "w").close()
@@ -50,8 +56,6 @@ class FakeGit:
             return self.refs[ref] + "\n"
         if args[0] == "update-ref" and self.refs is not None:
             self.refs[args[1]] = self.refs[args[2]]
-        if args[0] == "cat-file":
-            return self.kind + "\n"
         return ""
 
     def ran(self, *prefix):
@@ -166,17 +170,17 @@ class ResolveCommitTest(CacheTestCase):
         self.assertEqual(git.ran("fetch")[0][-2:],
                          [_FORK, "+master:" + cache.fetched_ref(_FORK, "master")])
 
-    def test_AnnotatedTag_IsKeptUnderRefsTagsForTheVersionBanner(self):
-        # Arrange
+    def test_Tag_IsKeptUnderRefsTagsForTheVersionBanner(self):
+        # Arrange — annotated or lightweight, FETCH_HEAD says "tag"
         git = FakeGit(kind="tag")
 
         # Act
-        cache.resolve_commit(self.root, "v1.29.0", git)
+        cache.resolve_commit(self.root, "v1.29.0-fix.3", git, source=_FORK)
 
         # Assert — MicroPython's `git describe --tags` only looks in refs/tags/
-        local = cache.fetched_ref(_UPSTREAM, "v1.29.0")
-        self.assertEqual(git.ran("cat-file")[0], ["cat-file", "-t", local])
-        self.assertEqual(git.ran("update-ref"), [["update-ref", "refs/tags/v1.29.0", local]])
+        local = cache.fetched_ref(_FORK, "v1.29.0-fix.3")
+        self.assertEqual(git.ran("update-ref"),
+                         [["update-ref", "refs/tags/v1.29.0-fix.3", local]])
 
     def test_TagMovedByAnotherRepo_Warns(self):
         # Arrange — upstream's v1.29.0 is already in refs/tags; the fork's differs
@@ -204,7 +208,7 @@ class ResolveCommitTest(CacheTestCase):
 
     def test_Branch_IsNotMadeATag(self):
         # Arrange
-        git = FakeGit(kind="commit")
+        git = FakeGit(kind="branch")
 
         # Act
         cache.resolve_commit(self.root, "master", git)
@@ -251,6 +255,38 @@ class ResolveCommitTest(CacheTestCase):
         with self.assertRaises(cache.CacheError) as caught:
             cache.resolve_commit(self.root, "v1.29.0", git)
         self.assertIn("isn't cached", str(caught.exception))
+
+
+class FetchedATagTest(CacheTestCase):
+
+    def _fetch_head(self, text):
+        with open(os.path.join(self.root, "FETCH_HEAD"), "w") as f:
+            f.write(text)
+
+    def test_TagLine_IsATag(self):
+        # Arrange — as git wrote it for the fork's lightweight tag
+        self._fetch_head(_SHA + "\t\ttag 'v1.29.0-fix.3' of " + _FORK + "\n")
+
+        # Act / Assert
+        self.assertTrue(cache.fetched_a_tag(self.root, "v1.29.0-fix.3"))
+
+    def test_BranchLine_IsNot(self):
+        # Arrange
+        self._fetch_head(_SHA + "\t\tbranch 'master' of " + _FORK + "\n")
+
+        # Act / Assert
+        self.assertFalse(cache.fetched_a_tag(self.root, "master"))
+
+    def test_AnotherRefsTag_IsNot(self):
+        # Arrange
+        self._fetch_head(_SHA + "\t\ttag 'v1.29.0-fix.3' of " + _FORK + "\n")
+
+        # Act / Assert
+        self.assertFalse(cache.fetched_a_tag(self.root, "v1.29.0"))
+
+    def test_NoFetchHead_IsNot(self):
+        # Act / Assert
+        self.assertFalse(cache.fetched_a_tag(self.root, "v1.29.0"))
 
 
 class CachedCommitTest(CacheTestCase):

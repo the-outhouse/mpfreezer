@@ -1,8 +1,9 @@
 # Build cache: a host-side clone with a worktree per commit
 
-**Status:** built (2026-12-04), the default build path. Agreed: keep the
-in-container clone as `--no-cache`. Decided 2026-12-07: `_frozen` stays as
-it is. Open: shared submodules (below).
+**Status:** DONE (built 2026-12-04, closed 2026-12-07), the default build
+path. Agreed: keep the in-container clone as `--no-cache`. Decided
+2026-12-07: `_frozen` stays as it is, and shared submodules are deferred
+(below).
 
 ## Why
 
@@ -33,11 +34,13 @@ worktrees/<sha>.lock      held for the whole build in that worktree
 - The ref is resolved by `git fetch --depth 1 <url> +<ref>:refs/mpfreezer/<ref>`,
   then peeled to a commit. Keyed by commit, not ref: a tag is fixed, but
   `master` moves, and a ref-keyed worktree would quietly reuse an old one.
-- An annotated tag is also stored as `refs/tags/<ref>`. MicroPython's build
+- A tag is also stored as `refs/tags/<ref>`. MicroPython's build
   names itself with `git describe --tags`, which only looks there: the first
   cached rp2 build (2026-12-04) booted as `MicroPython 0fd6c573ea`, not
   `v1.29.0`. Fixed the same day; `makeversionhdr.py` in a fresh worktree now
-  gives `v1.29.0`, and a branch isn't made a tag.
+  gives `v1.29.0`, and a branch isn't made a tag. Until 2026-12-07 only
+  annotated tags were kept, which missed a fork's lightweight ones
+  (`fork-builds.md`); a tag is now told from a branch by FETCH_HEAD.
 - Offline, a ref fetched before is used from `refs/mpfreezer/<ref>`, with a
   warning (it may be stale for a branch).
 - `git worktree add --detach worktrees/<sha> <sha>` the first time; reused
@@ -112,7 +115,7 @@ before.
 the index files, the worktree file reader and the lock are plain code, tested
 against temp dirs.
 
-## Open
+## Decided after the build
 
 - **Record the commit in `_frozen`?** No (decided 2026-12-07): `_frozen`
   stays `MODULES` only. `os.uname().version` already names the build.
@@ -124,6 +127,9 @@ against temp dirs.
   submodule checkouts and 67 MB of their git objects (in
   `micropython.git/worktrees/<sha>/modules`). Fork builds make this matter
   more, since every fork tag is a new commit. `git submodule update
-  --reference` against a shared store would stop the re-fetch; not started.
-- **Hardware.** rp2 passed on the cached path (2026-12-04); esp32 still needs
-  a pass on it (`hardware-verification.md`).
+  --reference` against a shared store would stop the re-fetch. **Deferred**
+  (2026-12-07): the container's `make submodules` keeps handling them, and
+  the cost is disk and download time, which `cache prune` deals with.
+  Revisit if it starts to hurt.
+- **Hardware.** Both ports passed on the cached path (2026-12-04: rp2 on a
+  Pico, esp32 on a C5 and a P4; `hardware-verification.md`).

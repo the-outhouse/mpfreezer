@@ -11,7 +11,7 @@ Layout under the cache dir:
     micropython.git/          bare repo; fetches name the repo's URL (or path)
     refs/mpfreezer/<key>/<ref> (in it) each ref as last fetched, for offline
                               reuse; <key> is a short hash of the repo
-    refs/tags/<ref>           (in it) the same, when the ref is an annotated tag
+    refs/tags/<ref>           (in it) the same, when the ref is a tag
     worktrees/<sha>/          one checkout per commit; build dirs and submodules inside
     worktrees/<sha>.json      {"refs": [{"repo", "ref"}...], "last_used": <epoch>}
     worktrees/<sha>.lock      held for the whole build in that worktree
@@ -180,19 +180,35 @@ def _peel_any(git, repo, refs):
     raise error or CacheError("none of {} exists".format(", ".join(refs)))
 
 
+def fetched_a_tag(repo, ref):
+    """Whether the last fetch into *repo* resolved *ref* as a tag, from its FETCH_HEAD.
+
+    Git writes `<sha>\t\ttag '<ref>' of <url>` there for a tag, annotated or
+    lightweight, and `branch '<ref>'` for a branch. The object type alone
+    can't tell a lightweight tag (a fork's, say) from a branch.
+    """
+    try:
+        with open(os.path.join(repo, "FETCH_HEAD")) as f:
+            return any("\ttag '{}' of ".format(ref) in line for line in f)
+    except FileNotFoundError:
+        return False
+
+
 def _keep_tag(git, repo, ref, local, log=print):
-    """If *ref* fetched an annotated tag, store it as refs/tags/<ref> too.
+    """If *ref* fetched a tag, store it as refs/tags/<ref> too.
 
     MicroPython's build names itself with `git describe --tags`, which only
     looks in refs/tags/: without this, a cached v1.29.0 calls itself by its
-    commit hash. Worktrees share the bare repo's refs, so they see it.
+    commit hash. Worktrees share the bare repo's refs, so they see it. Upstream
+    tags its releases with annotated tags; a fork may use lightweight ones
+    (the first fork build, 2026-12-07, booted as its hash), so both count.
 
     Tags are shared by every repo, so two repos with a tag of the same name on
     different commits move it back and forth. The build of the moment wins,
     and its worktree is at the right commit either way; only the banner of
     another build of the other one could be off. Warns when that happens.
     """
-    if git(["cat-file", "-t", local], git_dir=repo).strip() != "tag":
+    if not fetched_a_tag(repo, ref):
         return
     tag = "refs/tags/" + ref
     try:
