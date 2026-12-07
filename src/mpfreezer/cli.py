@@ -112,6 +112,11 @@ def build_firmware(config_file=None, overrides=None, manifest_only=False,
             "--no-cache clones in the container, which can't see micropython_repo "
             "{}: build from the cache (no --no-cache), or push it and give its "
             "URL".format(source))
+    if no_cache and ports.is_ssh_repo(source):
+        raise click.ClickException(
+            "--no-cache clones in the container, which has no SSH keys for "
+            "micropython_repo {}: build from the cache (no --no-cache), where "
+            "git on this machine fetches it, or give its https URL".format(source))
 
     try:
         # --manifest-only still resolves the runtime so the printed command is the

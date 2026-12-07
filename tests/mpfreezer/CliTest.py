@@ -174,6 +174,23 @@ class BuilderCliTest(unittest.TestCase):
         self.assertEqual(result.exit_code, 1)
         self.assertIn("can't see micropython_repo", result.output)
 
+    def test_SshRepoWithNoCache_IsRefused(self):
+        # Act
+        result = self._run(self.path, "--repo", "git@github.com:example/mp.git",
+                           "--no-cache")
+
+        # Assert — the container has no keys
+        self.assertEqual(result.exit_code, 1)
+        self.assertIn("has no SSH keys", result.output)
+
+    def test_SshRepo_BuildsFromTheCache(self):
+        # Act
+        result = self._run(self.path, "--repo", "git@github.com:example/mp.git")
+
+        # Assert
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("from git@github.com:example/mp.git: the cache", result.output)
+
     def test_RepoNotOnGithub_ManifestOnlyBeforeFetching_SaysToSetImage(self):
         # Act — esp32 with no image: needs the lockfile, and there's no checkout yet
         result = self._run(*[a for a in _FLAGS if "espressif" not in a and a != "--image"],

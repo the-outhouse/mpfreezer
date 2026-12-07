@@ -281,6 +281,15 @@ class RepoTest(unittest.TestCase):
         for repo in ("/home/u/mp", "../mp", "mp", "C:\\src\\mp"):
             self.assertTrue(ports.is_local_repo(repo), repo)
 
+    def test_SshRepos(self):
+        # Act / Assert
+        for repo in ("git@github.com:example/mp.git", "ssh://git@example.org/mp",
+                     "host:mp"):
+            self.assertTrue(ports.is_ssh_repo(repo), repo)
+        for repo in ("https://github.com/example/mp", "git://example.org/mp",
+                     "file:///srv/mp", "/home/u/mp", "C:\\src\\mp"):
+            self.assertFalse(ports.is_ssh_repo(repo), repo)
+
     def test_GithubRepo_HttpsAndSsh(self):
         # Act / Assert
         for repo in ("https://github.com/example/mp", "https://github.com/example/mp.git/",

@@ -154,7 +154,10 @@ haven't pushed; what's committed is built, not your working tree). The default
 is MicroPython's own. A commit that's in both repos is one worktree. Tags of
 the same name in two repos share `refs/tags/` (MicroPython names its build
 from there), so the last fetch wins and mpfreezer warns when it moves one.
-`--no-cache` clones the fork in the container, so it needs a URL, not a path.
+An SSH URL (`git@github.com:example/micropython.git`) works too: git on your
+machine fetches it, with your keys. `--no-cache` clones the fork in the
+container, which can't see a path and has no SSH keys, so it needs an https
+(or other keyless) URL.
 
 **Clean trees.** Before each build, mpfreezer puts the cache worktree's
 tracked files back as committed (`git reset --hard`; build dirs, submodules

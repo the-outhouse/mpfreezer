@@ -219,6 +219,12 @@ def is_local_repo(repo):
     return not _URL.match(repo)
 
 
+def is_ssh_repo(repo):
+    """Whether a micropython_repo is fetched over SSH: ssh://, or scp-like host:path."""
+    return repo.startswith(("ssh://", "git+ssh://", "ssh+git://")) or (
+        bool(_URL.match(repo)) and "://" not in repo)
+
+
 def github_repo(repo):
     """(owner, name) of a GitHub repo URL (https or ssh), or None for anything else."""
     match = _GITHUB.match(repo.strip())
