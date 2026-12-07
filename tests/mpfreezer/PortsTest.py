@@ -1,4 +1,5 @@
 import unittest
+from unittest import mock
 
 from mpfreezer import ports
 
@@ -265,6 +266,81 @@ class ReadFromCheckoutTest(unittest.TestCase):
     def test_MissingFile_IsNone(self):
         # Act / Assert — like a 404 from GitHub
         self.assertIsNone(ports.read_from_checkout(self.tree)("any", "ports/nope/board.json"))
+
+
+class RepoTest(unittest.TestCase):
+
+    def test_UrlsAreNotLocal(self):
+        # Act / Assert
+        for repo in ("https://github.com/example/mp", "git@github.com:example/mp.git",
+                     "ssh://git@example.org/mp", "file:///srv/mp", "host:mp"):
+            self.assertFalse(ports.is_local_repo(repo), repo)
+
+    def test_PathsAreLocal(self):
+        # Act / Assert
+        for repo in ("/home/u/mp", "../mp", "mp", "C:\\src\\mp"):
+            self.assertTrue(ports.is_local_repo(repo), repo)
+
+    def test_GithubRepo_HttpsAndSsh(self):
+        # Act / Assert
+        for repo in ("https://github.com/example/mp", "https://github.com/example/mp.git/",
+                     "git@github.com:example/mp.git", "ssh://git@github.com/example/mp"):
+            self.assertEqual(ports.github_repo(repo), ("example", "mp"), repo)
+
+    def test_GithubRepo_ElsewhereIsNone(self):
+        # Act / Assert
+        for repo in ("https://gitlab.com/example/mp", "/home/u/mp",
+                     "https://github.com/example"):
+            self.assertIsNone(ports.github_repo(repo), repo)
+
+    def test_FromRepo_Fork_ReadsItsRawFiles(self):
+        # Arrange
+        asked = []
+        def fetch(ref, path, timeout=15, repo=("micropython", "micropython")):
+            asked.append((repo, ref, path))
+            return "x"
+
+        # Act
+        with mock.patch("mpfreezer.ports.fetch_from_github", fetch):
+            text = ports.from_repo("https://github.com/example/mp")("fix", "a/b")
+
+        # Assert
+        self.assertEqual(text, "x")
+        self.assertEqual(asked, [(("example", "mp"), "fix", "a/b")])
+
+    def test_FromRepo_Upstream_IsTheUsualFetch(self):
+        # Arrange — so a fetch_from_github(ref, path, timeout) mock still fits
+        asked = []
+        def fetch(ref, path, timeout=15):
+            asked.append((ref, path))
+
+        # Act
+        with mock.patch("mpfreezer.ports.fetch_from_github", fetch):
+            ports.from_repo(ports.MICROPYTHON_REPO)("v1.29.0", "a/b")
+
+        # Assert
+        self.assertEqual(asked, [("v1.29.0", "a/b")])
+
+    def test_FromRepo_NotGithub_RefusesSayingWhatToDo(self):
+        # Act / Assert
+        with self.assertRaises(ports.PortError) as caught:
+            ports.from_repo("/home/u/mp")("fix", "ports/esp32/boards/X/board.json")
+        self.assertIn("set image:", str(caught.exception))
+
+    def test_FetchFromGithub_BuildsTheRawUrlForTheRepo(self):
+        # Arrange
+        urls = []
+        def urlopen(url, timeout):
+            urls.append(url)
+            raise ports.urllib.error.HTTPError(url, 404, "nope", None, None)
+
+        # Act
+        with mock.patch("urllib.request.urlopen", urlopen):
+            result = ports.fetch_from_github("fix", "a/b", repo=("example", "mp"))
+
+        # Assert
+        self.assertIsNone(result)
+        self.assertEqual(urls, ["https://raw.githubusercontent.com/example/mp/fix/a/b"])
 
 
 class BaseManifestSourceTest(unittest.TestCase):

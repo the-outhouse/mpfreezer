@@ -6,23 +6,34 @@ from unittest import mock
 from mpfreezer import cache
 
 _SHA = "0123456789abcdef0123456789abcdef01234567"
+_UPSTREAM = "https://github.com/micropython/micropython"
+_FORK = "https://github.com/example/micropython"
+_KEY = cache.repo_key(_UPSTREAM)
 
 
 class FakeGit:
-    """Records git calls; answers rev-parse with a commit and cat-file -t with
-    *kind* (what the fetched ref names); can fail a subcommand."""
+    """Records git calls; answers rev-parse with a commit, cat-file -t with
+    *kind* (what the fetched ref names) and status with *status*; can fail a
+    subcommand. With *refs* ({ref: sha}), rev-parse knows only those."""
 
-    def __init__(self, sha=_SHA, fail=(), make_worktree=True, kind="commit"):
+    def __init__(self, sha=_SHA, fail=(), make_worktree=True, kind="commit",
+                 refs=None, status=""):
         self.sha = sha
         self.kind = kind
+        self.refs = refs
+        self.status = status
         self.fail = set(fail)
         self.make_worktree = make_worktree
         self.calls = []
 
     def __call__(self, args, git_dir=None):
         self.calls.append(list(args))
+        if args[0] == "-C":  # git -C <worktree> <subcommand>
+            args = args[2:]
         if args[0] in self.fail:
             raise cache.CacheError("git {}: offline".format(args[0]))
+        if args[0] == "status":
+            return self.status
         if args[0] == "init":
             os.makedirs(args[-1], exist_ok=True)
             open(os.path.join(args[-1], "HEAD"), "w").close()
@@ -31,7 +42,14 @@ class FakeGit:
             os.makedirs(path)
             open(os.path.join(path, ".git"), "w").close()
         if args[0] == "rev-parse":
-            return self.sha + "\n"
+            if self.refs is None:
+                return self.sha + "\n"
+            ref = args[-1][:-len("^{commit}")]
+            if ref not in self.refs:
+                raise cache.CacheError("git rev-parse: no {}".format(ref))
+            return self.refs[ref] + "\n"
+        if args[0] == "update-ref" and self.refs is not None:
+            self.refs[args[1]] = self.refs[args[2]]
         if args[0] == "cat-file":
             return self.kind + "\n"
         return ""
@@ -79,6 +97,23 @@ class CheckRefTest(unittest.TestCase):
                 cache.check_ref(ref)
 
 
+class RepoKeyTest(unittest.TestCase):
+
+    def test_SameRepoSpelledDifferently_IsOneKey(self):
+        # Act / Assert
+        self.assertEqual(cache.repo_key(_FORK + ".git"), cache.repo_key(_FORK))
+        self.assertEqual(cache.repo_key(_FORK + "/"), cache.repo_key(_FORK))
+
+    def test_DifferentRepos_DifferentKeys(self):
+        # Act / Assert
+        self.assertNotEqual(cache.repo_key(_FORK), cache.repo_key(_UPSTREAM))
+
+    def test_FetchedRef_IsUnderTheRepoKey(self):
+        # Act / Assert
+        self.assertEqual(cache.fetched_ref(_FORK, "master"),
+                         "refs/mpfreezer/{}/master".format(cache.repo_key(_FORK)))
+
+
 class EnsureRepoTest(CacheTestCase):
 
     def test_New_InitsABareRepo(self):
@@ -115,11 +150,21 @@ class ResolveCommitTest(CacheTestCase):
 
         # Assert
         self.assertEqual(sha, _SHA)
-        self.assertEqual(git.ran("fetch")[0][-2:],
-                         ["https://github.com/micropython/micropython",
-                          "+v1.29.0:refs/mpfreezer/v1.29.0"])
+        local = "refs/mpfreezer/{}/v1.29.0".format(_KEY)
+        self.assertEqual(git.ran("fetch")[0][-2:], [_UPSTREAM, "+v1.29.0:" + local])
         self.assertIn("--depth", git.ran("fetch")[0])
-        self.assertEqual(git.ran("rev-parse")[0][-1], "refs/mpfreezer/v1.29.0^{commit}")
+        self.assertEqual(git.ran("rev-parse")[0][-1], local + "^{commit}")
+
+    def test_Fork_IsFetchedFromItsUrlIntoItsOwnRefs(self):
+        # Arrange
+        git = FakeGit()
+
+        # Act
+        cache.resolve_commit(self.root, "master", git, source=_FORK)
+
+        # Assert — upstream's master doesn't land on the same ref
+        self.assertEqual(git.ran("fetch")[0][-2:],
+                         [_FORK, "+master:" + cache.fetched_ref(_FORK, "master")])
 
     def test_AnnotatedTag_IsKeptUnderRefsTagsForTheVersionBanner(self):
         # Arrange
@@ -129,9 +174,33 @@ class ResolveCommitTest(CacheTestCase):
         cache.resolve_commit(self.root, "v1.29.0", git)
 
         # Assert — MicroPython's `git describe --tags` only looks in refs/tags/
-        self.assertEqual(git.ran("cat-file")[0], ["cat-file", "-t", "refs/mpfreezer/v1.29.0"])
-        self.assertEqual(git.ran("update-ref"),
-                         [["update-ref", "refs/tags/v1.29.0", "refs/mpfreezer/v1.29.0"]])
+        local = cache.fetched_ref(_UPSTREAM, "v1.29.0")
+        self.assertEqual(git.ran("cat-file")[0], ["cat-file", "-t", local])
+        self.assertEqual(git.ran("update-ref"), [["update-ref", "refs/tags/v1.29.0", local]])
+
+    def test_TagMovedByAnotherRepo_Warns(self):
+        # Arrange — upstream's v1.29.0 is already in refs/tags; the fork's differs
+        local = cache.fetched_ref(_FORK, "v1.29.0")
+        git = FakeGit(kind="tag", refs={"refs/tags/v1.29.0": "a" * 40, local: "b" * 40})
+
+        # Act
+        cache.resolve_commit(self.root, "v1.29.0", git, log=self.log.append, source=_FORK)
+
+        # Assert — the build of the moment still gets its tag
+        self.assertEqual(len(self.log), 1)
+        self.assertIn("moved from aaaaaaaaaaaa to bbbbbbbbbbbb", self.log[0])
+        self.assertEqual(git.refs["refs/tags/v1.29.0"], "b" * 40)
+
+    def test_TagFetchedAgainUnmoved_IsQuiet(self):
+        # Arrange
+        local = cache.fetched_ref(_UPSTREAM, "v1.29.0")
+        git = FakeGit(kind="tag", refs={"refs/tags/v1.29.0": _SHA, local: _SHA})
+
+        # Act
+        cache.resolve_commit(self.root, "v1.29.0", git, log=self.log.append)
+
+        # Assert
+        self.assertEqual(self.log, [])
 
     def test_Branch_IsNotMadeATag(self):
         # Arrange
@@ -154,6 +223,25 @@ class ResolveCommitTest(CacheTestCase):
         self.assertEqual(sha, _SHA)
         self.assertEqual(len(self.log), 1)
         self.assertIn("fetched before", self.log[0])
+
+    def test_OfflineWithARefFromBeforeForks_UsesItForUpstream(self):
+        # Arrange — fetched before refs were keyed by repo
+        git = FakeGit(fail={"fetch"}, refs={"refs/mpfreezer/v1.29.0": _SHA})
+
+        # Act
+        sha = cache.resolve_commit(self.root, "v1.29.0", git, log=self.log.append)
+
+        # Assert
+        self.assertEqual(sha, _SHA)
+
+    def test_OfflineWithARefFromBeforeForks_IsNotAFork(self):
+        # Arrange — that ref was upstream's
+        git = FakeGit(fail={"fetch"}, refs={"refs/mpfreezer/v1.29.0": _SHA})
+
+        # Act / Assert
+        with self.assertRaises(cache.CacheError) as caught:
+            cache.resolve_commit(self.root, "v1.29.0", git, source=_FORK)
+        self.assertIn("from " + _FORK, str(caught.exception))
 
     def test_OfflineAndNeverFetched_Raises(self):
         # Arrange
@@ -230,24 +318,83 @@ class EnsureWorktreeTest(CacheTestCase):
         self.assertEqual(len(git.ran("worktree", "add")), 1)
 
 
+class CleanWorktreeTest(CacheTestCase):
+
+    def test_Clean_RunsNoReset(self):
+        # Arrange
+        git = FakeGit(status="")
+
+        # Act
+        changed = cache.clean_worktree("/w", git, log=self.log.append)
+
+        # Assert
+        self.assertEqual(changed, [])
+        self.assertEqual(git.ran("-C", "/w", "reset"), [])
+        self.assertEqual(self.log, [])
+
+    def test_ModifiedTrackedFile_IsRestoredAndNamed(self):
+        # Arrange — what a failed esp32 configure leaves behind
+        git = FakeGit(status=" M ports/esp32/lockfiles/dependencies.lock.esp32p4\n")
+
+        # Act
+        changed = cache.clean_worktree("/w", git, log=self.log.append)
+
+        # Assert
+        self.assertEqual(changed, ["ports/esp32/lockfiles/dependencies.lock.esp32p4"])
+        self.assertEqual(git.ran("-C", "/w", "reset"),
+                         [["-C", "/w", "reset", "--hard", "--quiet", "HEAD"]])
+        self.assertIn("dependencies.lock.esp32p4", self.log[0])
+
+    def test_StatusLooksOnlyAtTrackedFiles(self):
+        # Arrange
+        git = FakeGit()
+
+        # Act
+        cache.clean_worktree("/w", git, log=self.log.append)
+
+        # Assert — build dirs and submodules aren't the version's business
+        status = git.ran("-C", "/w", "status")[0]
+        self.assertIn("--untracked-files=no", status)
+        self.assertIn("--ignore-submodules=all", status)
+
+
 class IndexTest(CacheTestCase):
 
     def test_Unrecorded_HasDefaults(self):
         # Act / Assert
         self.assertEqual(cache.read_index(self.root, _SHA), {"refs": [], "last_used": 0})
 
-    def test_RecordUse_AddsEachRefOnceAndUpdatesTheTime(self):
+    def test_RecordUse_AddsEachRepoAndRefOnceAndUpdatesTheTime(self):
         # Arrange
         os.makedirs(os.path.join(self.root, "worktrees"))
 
         # Act
         cache.record_use(self.root, _SHA, "v1.29.0", now=10)
-        cache.record_use(self.root, _SHA, "master", now=20)
+        cache.record_use(self.root, _SHA, "master", now=20, source=_FORK)
         cache.record_use(self.root, _SHA, "v1.29.0", now=30)
 
         # Assert
         self.assertEqual(cache.read_index(self.root, _SHA),
-                         {"refs": ["v1.29.0", "master"], "last_used": 30})
+                         {"refs": [{"repo": _UPSTREAM, "ref": "v1.29.0"},
+                                   {"repo": _FORK, "ref": "master"}],
+                          "last_used": 30})
+
+    def test_RefsRecordedBeforeForks_AreUpstreams(self):
+        # Arrange
+        os.makedirs(os.path.join(self.root, "worktrees"))
+        with open(cache.worktree_dir(self.root, _SHA) + ".json", "w") as f:
+            f.write('{"refs": ["v1.29.0"], "last_used": 5}')
+
+        # Act / Assert
+        self.assertEqual(cache.read_index(self.root, _SHA)["refs"],
+                         [{"repo": _UPSTREAM, "ref": "v1.29.0"}])
+
+    def test_DescribeRef_NamesTheRepoUnlessUpstream(self):
+        # Act / Assert
+        self.assertEqual(cache.describe_ref({"repo": _UPSTREAM + ".git", "ref": "v1.29.0"}),
+                         "v1.29.0")
+        self.assertEqual(cache.describe_ref({"repo": _FORK, "ref": "fix"}),
+                         "fix ({})".format(_FORK))
 
 
 class LockedTest(CacheTestCase):
@@ -286,7 +433,28 @@ class CheckoutTest(CacheTestCase):
 
         # Assert
         self.assertEqual(seen, (_SHA, cache.worktree_dir(self.root, _SHA), True))
-        self.assertEqual(cache.read_index(self.root, _SHA)["refs"], ["v1.29.0"])
+        self.assertEqual(cache.read_index(self.root, _SHA)["refs"],
+                         [{"repo": _UPSTREAM, "ref": "v1.29.0"}])
+
+    def test_RestoresADirtyWorktreeBeforeTheBuild(self):
+        # Arrange
+        git = FakeGit(status=" M py/x.c\n")
+
+        # Act
+        with cache.checkout(self.root, "v1.29.0", git, log=self.log.append) as (_, path):
+            resets = git.ran("-C", path, "reset")
+
+        # Assert
+        self.assertEqual(len(resets), 1)
+
+    def test_Fork_RecordsItsRepo(self):
+        # Act
+        with cache.checkout(self.root, "fix", FakeGit(), log=self.log.append, source=_FORK):
+            pass
+
+        # Assert
+        self.assertEqual(cache.read_index(self.root, _SHA)["refs"],
+                         [{"repo": _FORK, "ref": "fix"}])
 
     @unittest.skipUnless(cache.fcntl, "needs fcntl")
     def test_HoldsTheWorktreeLockForTheBuild(self):
@@ -314,7 +482,7 @@ class EntriesAndPruneTest(CacheTestCase):
 
         # Assert — index and lock files aren't entries
         self.assertEqual([e["sha"] for e in found], ["b" * 40, "a" * 40])
-        self.assertEqual(found[0]["refs"], ["v1.28.0"])
+        self.assertEqual(found[0]["refs"], [{"repo": _UPSTREAM, "ref": "v1.28.0"}])
 
     def test_Entries_NoCache_IsEmpty(self):
         # Act / Assert

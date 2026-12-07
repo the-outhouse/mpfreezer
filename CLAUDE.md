@@ -37,13 +37,17 @@ and podman or docker on the host. It runs no code on a board.
   - `manifest.py` — pure string generation of `manifest.py` and the
     `_frozen` marker; `validate_entries`.
   - `ports.py` — the port table: images, esp-idf detection (from a checkout,
-    or from GitHub through `fetch_from_github`), the board-or-port base
-    manifest, artifacts.
+    or from GitHub through `fetch_from_github`, a fork's too), the
+    board-or-port base manifest, artifacts; whether a `micropython_repo` is a
+    URL or a path.
+  - `banner.py` — finds the REPL banner in a built `.bin` or `.uf2`, and
+    reports its length (warning above 130 bytes on esp32/esp32s2).
   - `build.py` — the build script, the container argv, the runtime choice,
     the flash hint, and `run()`, the seam that runs the container (and removes
     it on an interrupt).
-  - `cache.py` — the host-side MicroPython cache: a bare clone and a worktree
-    per commit, locks, `cache list`/`prune`. `run_git()` is its seam.
+  - `cache.py` — the host-side MicroPython cache: a bare clone fetching from
+    any repo (refs kept per repo), a worktree per commit cleaned before each
+    build, locks, `cache list`/`prune`. `run_git()` is its seam.
 - `tests/mpfreezer/*Test.py` — unittest suite, one file per module.
   `tests/PackageTest.py` checks the PyPI packages.
 - `examples/demo/` — a small tree and one spec per target, built by hand to

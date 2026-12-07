@@ -26,7 +26,7 @@ _FLAGS = ["--ref", "v1.28.0", "--port", "esp32", "--board", "ESP32_GENERIC",
           "--image", "docker.io/espressif/idf:v5.5.1"]
 
 
-def _offline(ref, path, timeout=15):
+def _offline(ref, path, timeout=15, repo=None):
     """fetch_from_github for tests: no file exists (so no network is touched)."""
     return None
 
@@ -155,6 +155,54 @@ class BuilderCliTest(unittest.TestCase):
         self.assertIn("esptool --chip esp32s3", result.output)
         self.assertIn("write-flash -z 0x0 ", result.output)
 
+    def test_RepoFlag_ClonesTheForkWithNoCache(self):
+        # Act
+        result = self._run(self.path, "--repo", "https://github.com/example/mp",
+                           "--no-cache")
+
+        # Assert
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("--branch v1.28.0 https://github.com/example/mp ", result.output)
+        self.assertIn("MicroPython v1.28.0 from https://github.com/example/mp:",
+                      result.output)
+
+    def test_LocalRepoWithNoCache_IsRefused(self):
+        # Act
+        result = self._run(self.path, "--repo", self.tmp, "--no-cache")
+
+        # Assert — the container can't see it
+        self.assertEqual(result.exit_code, 1)
+        self.assertIn("can't see micropython_repo", result.output)
+
+    def test_RepoNotOnGithub_ManifestOnlyBeforeFetching_SaysToSetImage(self):
+        # Act — esp32 with no image: needs the lockfile, and there's no checkout yet
+        result = self._run(*[a for a in _FLAGS if "espressif" not in a and a != "--image"],
+                           "--root", self.tmp, "--out", os.path.join(self.tmp, "x.bin"),
+                           "--freeze", "lib", "--repo", "https://gitlab.com/example/mp")
+
+        # Assert
+        self.assertEqual(result.exit_code, 1)
+        self.assertIn("only a GitHub repo", result.output)
+        self.assertIn("set image:", result.output)
+
+    def test_RepoFork_ManifestOnlyLooksForItsOwnFetchedRef(self):
+        # Arrange
+        asked = []
+        def git(args, git_dir=None):
+            asked.append(args)
+            raise cache.CacheError("no such ref")
+        os.makedirs(cache.repo_dir(self.cache))
+        open(os.path.join(cache.repo_dir(self.cache), "HEAD"), "w").close()
+
+        # Act
+        with mock.patch("mpfreezer.cache.run_git", git):
+            result = self._run(self.path, "--repo", "https://github.com/example/mp")
+
+        # Assert
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual([a[-1] for a in asked], [
+            cache.fetched_ref("https://github.com/example/mp", "v1.28.0") + "^{commit}"])
+
     def test_NoCacheWithMicropython_IsRefused(self):
         # Act
         result = self._run(self.path, "--no-cache", "--micropython", self.tmp)
@@ -255,6 +303,61 @@ class BuilderCliTest(unittest.TestCase):
         self.assertIsInstance(result.exception, SystemExit)
 
 
+@mock.patch("mpfreezer.build.container_runtime", lambda explicit=None: "podman")
+class BuildRunTest(unittest.TestCase):
+    """A build with the container replaced by a fake that writes the image."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="freeze-run-test-")
+        self.tree = os.path.join(self.tmp, "mp")
+        board = os.path.join(self.tree, "ports/esp32/boards/ESP32_GENERIC")
+        os.makedirs(board)
+        with open(os.path.join(board, "board.json"), "w") as f:
+            f.write('{"mcu": "esp32"}')
+        self.out = os.path.join(self.tmp, "fw", "x.bin")
+
+    def _build(self, image):
+        def run(argv, log=print, on_interrupt=None):
+            with open(self.out, "wb") as f:
+                f.write(image)
+
+        with mock.patch("mpfreezer.build.run", run):
+            return CliRunner().invoke(cli.main, [
+                "build", "--ref", "v1.29.0", "--port", "esp32", "--board", "ESP32_GENERIC",
+                "--image", "docker.io/espressif/idf:v5.5.1", "--root", self.tmp,
+                "--out", self.out, "--freeze", "lib", "--micropython", self.tree])
+
+    def test_ReportsTheBannerAfterTheBuild(self):
+        # Act
+        result = self._build(b"\x00MicroPython v1.29.0 on 2026-12-07\x00"
+                             b"; Generic ESP32 module with ESP32\x00")
+
+        # Assert
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("MicroPython v1.29.0 on 2026-12-07; Generic ESP32 module with ESP32",
+                      result.output)
+        self.assertIn("os.uname().machine: Generic ESP32 module with ESP32", result.output)
+        self.assertNotIn("Warning", result.output)
+
+    def test_LongBannerOnAnEsp32_Warns(self):
+        # Act
+        result = self._build(b"\x00MicroPython v1.29.0-12.g0123456789.dirty on 2026-12-07"
+                             b"\x00; Generic ESP32 module, a long variant name with ESP32"
+                             b"\x00Type \"help()\" for more information.\r\n\x00")
+
+        # Assert — a warning, not a failure
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("Warning: that's more than 130 bytes", result.output)
+
+    def test_NoBanner_SaysSoWithoutFailing(self):
+        # Act
+        result = self._build(b"\x00" * 64)
+
+        # Assert
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("Couldn't find the REPL banner", result.output)
+
+
 class CacheCliTest(unittest.TestCase):
 
     def setUp(self):
@@ -281,6 +384,20 @@ class CacheCliTest(unittest.TestCase):
         self.assertEqual(lines[0], "Cache: " + self.root)
         self.assertTrue(lines[1].startswith("b" * 12) and lines[1].endswith("master"))
         self.assertTrue(lines[2].startswith("a" * 12) and lines[2].endswith("v1.29.0"))
+
+    def test_List_NamesAForksRepo(self):
+        # Arrange
+        os.makedirs(cache.worktree_dir(self.root, "a" * 40))
+        cache.record_use(self.root, "a" * 40, "fix", now=1000,
+                         source="https://github.com/example/mp")
+
+        # Act
+        result = CliRunner().invoke(cli.main, ["cache", "list"])
+
+        # Assert
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertTrue(result.output.splitlines()[1].endswith(
+            "fix (https://github.com/example/mp)"))
 
     def test_Prune_NeedsOlderThanOrAll(self):
         # Act

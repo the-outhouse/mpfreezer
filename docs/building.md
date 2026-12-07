@@ -59,6 +59,13 @@ by git). MicroPython comes from one of three places:
   nothing from an earlier build can leak in. Use it for a release image.
 - **`--micropython DIR`**: build your own checkout as it is, in place.
 
+The first two fetch from MicroPython's repo unless the spec names another
+(`micropython_repo:`, or `--repo`): a fork's URL, or a local clone's path.
+
+The build ends by printing the REPL banner found in the image and its length.
+On an esp32 or esp32s2 it warns above 130 bytes, which can hang mpremote
+through a CP2102 bridge (README, "The REPL banner").
+
 `mpfreezer cache list` shows the worktrees and the refs built from them;
 `mpfreezer cache prune --older-than 30` (or `--all`) removes them. A worktree
 with an esp32 build dir is several hundred MB.

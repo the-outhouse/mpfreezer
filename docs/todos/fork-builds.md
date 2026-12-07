@@ -1,6 +1,31 @@
 # Fork builds: MicroPython from another repo
 
-**Status:** sketch (2026-12-04). Not started.
+**Status:** built (2026-12-07), not yet built from a real fork. Done as
+planned below, with these decisions:
+
+- `micropython_repo:` / `--repo`, a URL or a path; a path is relative like
+  the other paths. Fetched refs are `refs/mpfreezer/<repo-key>/<ref>`;
+  upstream's `refs/mpfreezer/<ref>` from before are still read, offline and
+  by `--manifest-only`. `cache list` shows `<ref> (<repo>)` for anything not
+  upstream; `.json` index files now hold `{"repo", "ref"}` (old bare strings
+  read as upstream's).
+- `--no-cache` with a path is **refused** rather than mounted: a cached build
+  covers it.
+- The tag-move warning compares the commits `refs/tags/<ref>` peels to,
+  before and after.
+- Clean worktrees use `git reset --hard HEAD` (index too, not only the
+  files), after `status --untracked-files=no --ignore-submodules=all` says
+  something changed, and name what was restored.
+- The banner report is `banner.py`, printed after every build (cache,
+  `--no-cache` and `--micropython`). It warns above 130 bytes for esp32 and
+  esp32s2, and says the tag is already as short as it gets when it's a
+  release tag. Against the 2026-12-04 images it found all five banners (both
+  `.uf2`s once joined); the P4's is 132 bytes, no warning on native USB.
+- A real rp2 build (2026-12-07) from the cache gave `v1.29.0` in the banner,
+  107 bytes, and a clean worktree; a second build was byte-identical in 3.3s.
+
+Left: build from a real fork (mpexec's), on a CP2102 board if it's an esp32
+one, and check the reported banner against what mpremote sees.
 
 ## Why
 
@@ -129,7 +154,7 @@ mpexec decides its threading model from the same strings (its
   esp32 counts as timesliced even with the GIL off. On rp2 parallel doesn't
   need the marker.
 - **`version` decides `Capabilities.firmware`**, stock or custom: a release
-  tag is stock; `-dirty`, `-12-gHASH` or a bare hash is custom. Only reported
+  tag is stock; `-dirty`, `-12.gHASH` or a bare hash is custom. Only reported
   (`probe-caps`), not acted on.
 
 So, for mpfreezer:

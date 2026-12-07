@@ -112,6 +112,15 @@ class RenderBuildScriptTest(unittest.TestCase):
         self.assertIn("cd {}/ports/rp2".format(tree), script)
         self.assertLess(script.index("safe.directory"), script.index("submodules"))
 
+    def test_Repo_IsClonedFromIt(self):
+        # Act
+        script = build.render_build_script("rp2", "RPI_PICO", "fix", "p.uf2",
+                                           repo="https://github.com/example/mp")
+
+        # Assert
+        self.assertIn("git clone --depth 1 --branch fix https://github.com/example/mp ",
+                      script)
+
     def test_OddRef_IsQuotedForTheShell(self):
         # Act
         script = build.render_build_script("rp2", "RPI_PICO", "v1; rm -rf x", "p.uf2")

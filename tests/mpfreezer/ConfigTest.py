@@ -196,6 +196,33 @@ class ResolveTest(unittest.TestCase):
         self.assertEqual(spec["root"], os.path.join(self.tmp, "src"))
         self.assertEqual(spec["out"], os.path.join(self.configs, "fw", "x.bin"))
 
+    def test_RepoPathInTheFile_IsRelativeToTheYamlFile(self):
+        # Arrange
+        path = self._file("freezer:\n  micropython_repo: ../mp\n")
+
+        # Act
+        spec = freeze_config.resolve(path, cwd=self.cwd)
+
+        # Assert
+        self.assertEqual(spec["micropython_repo"], os.path.join(self.tmp, "mp"))
+
+    def test_RepoUrl_IsKeptAsItIs(self):
+        # Arrange
+        path = self._file("freezer:\n  micropython_repo: https://github.com/example/mp\n")
+
+        # Act
+        spec = freeze_config.resolve(path, cwd=self.cwd)
+
+        # Assert
+        self.assertEqual(spec["micropython_repo"], "https://github.com/example/mp")
+
+    def test_RepoPathOverride_IsRelativeToTheCurrentDirectory(self):
+        # Act
+        spec = freeze_config.resolve(None, {"micropython_repo": "mp"}, cwd=self.cwd)
+
+        # Assert
+        self.assertEqual(spec["micropython_repo"], os.path.join(self.cwd, "mp"))
+
     def test_NoRoot_DefaultsToTheYamlDirectory(self):
         # Arrange
         path = self._file("freezer:\n  port: esp32\n")
@@ -295,6 +322,16 @@ class BuildSpecTest(unittest.TestCase):
         self.assertEqual(spec["board"], "ESP32_GENERIC")
         self.assertEqual(spec["freeze"], ["microdot", "lib/net"])
         self.assertIsNone(spec["variant"])
+        self.assertEqual(spec["micropython_repo"],
+                         "https://github.com/micropython/micropython")
+
+    def test_KeepsARepo(self):
+        # Act
+        spec = freeze_config.build_spec(
+            dict(self._FULL, micropython_repo="https://github.com/example/mp"))
+
+        # Assert
+        self.assertEqual(spec["micropython_repo"], "https://github.com/example/mp")
 
     def test_ImageIsOptional(self):
         # Arrange — ports.resolve_image picks one for the port and ref

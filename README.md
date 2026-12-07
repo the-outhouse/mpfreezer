@@ -31,6 +31,7 @@ mpfreezer build --port esp32 --board ESP32_GENERIC --ref v1.28.0 \
     --root ./tree --freeze lib --freeze microdot --out fw.bin   # no file at all
 mpfreezer build freeze.yaml --manifest-only    # print what it would run; build nothing
 mpfreezer build freeze.yaml --no-cache         # clone MicroPython in the container instead
+mpfreezer build freeze.yaml --repo https://github.com/example/micropython  # a fork
 mpfreezer cache list                           # the cached MicroPython checkouts
 ```
 
@@ -46,6 +47,7 @@ inside a config file that holds other things.
 ```yaml
 freezer:
   micropython_ref: v1.28.0     # git tag/branch of MicroPython to build
+  micropython_repo: https://github.com/example/micropython  # optional: a fork
   port: esp32                  # ports/<port>
   board: ESP32_GENERIC         # BOARD=<board>
   variant: SPIRAM              # optional: BOARD_VARIANT=<variant>
@@ -62,13 +64,15 @@ freezer:
   `freeze`. They're checked before anything is built, so a half-written spec
   fails in a second rather than ten minutes into make. An unknown key is an
   error too, so a typo isn't ignored.
-- **Flags override the file** key by key: `--ref`, `--port`, `--board`,
-  `--variant`, `--image`, `--root`, `--out`. `--freeze` (repeatable)
+- **Flags override the file** key by key: `--ref`, `--repo`, `--port`,
+  `--board`, `--variant`, `--image`, `--root`, `--out`. `--freeze` (repeatable)
   **replaces** the file's list rather than adding to it.
 - **Relative paths:** in the file they're relative to the YAML file's
   directory, on the command line to the current directory. So `mpfreezer build
   path/to/x.yaml` means the same thing wherever you run it from. `root:`
   defaults to the YAML file's directory (or the current one with no file).
+  `micropython_repo:` follows the same rule when it's a path rather than a
+  URL.
 - **`freeze:` entries stay inside the root:** no absolute paths and no `..`.
   A `templates/` entry is refused, because utemplate's compiled caches are
   regenerated on the board and a frozen copy would shadow them.
@@ -144,9 +148,41 @@ them.
   clone, not a worktree). `micropython_ref` is still required but only names
   things.
 
+**From a fork.** `micropython_repo:` (or `--repo`) names another repo to fetch
+the ref from: a git URL, or the path of a local clone (to build a branch you
+haven't pushed; what's committed is built, not your working tree). The default
+is MicroPython's own. A commit that's in both repos is one worktree. Tags of
+the same name in two repos share `refs/tags/` (MicroPython names its build
+from there), so the last fetch wins and mpfreezer warns when it moves one.
+`--no-cache` clones the fork in the container, so it needs a URL, not a path.
+
+**Clean trees.** Before each build, mpfreezer puts the cache worktree's
+tracked files back as committed (`git reset --hard`; build dirs, submodules
+and `managed_components/` stay), so MicroPython's version isn't `-dirty`.
+Never your own checkout's.
+
 The esp-idf image is chosen from the checkout being built, so it matches the
 tree exactly. Only `--no-cache`, and `--manifest-only` before a ref has been
-fetched, read those files from GitHub.
+fetched, read those files from GitHub, from the fork's GitHub repo if it is
+one. A fork elsewhere needs `image:` there, or one cached build first.
+
+## The REPL banner
+
+After a build, mpfreezer finds the banner in the image and prints it, with
+its length to the `>>> ` prompt and the half that `os.uname().machine`
+reports:
+
+```
+Banner (109 bytes to the prompt): MicroPython v1.29.0 on 2026-12-04; Generic ESP32 module with ESP32
+os.uname().machine: Generic ESP32 module with ESP32
+```
+
+On an esp32 or esp32s2 (boards with a USB-serial bridge such as a CP2102),
+more than 130 bytes can hang mpremote: the bridge replays what arrived while
+the port was closed, and mpremote closes it right before the banner comes.
+mpfreezer warns there. A longer tag (a fork's, a commit hash, `-dirty`) is
+the usual cause; the board and MCU names are the board's and variant's
+business. Native USB boards only get the length.
 
 ## Container runtime
 
@@ -172,8 +208,8 @@ build_firmware("freeze.yaml", {"root": "/path/to/tree", "out": "/path/to/fw.bin"
 ```
 
 The second argument holds the same overrides as the flags, keyed by spec name
-(`micropython_ref`, `port`, `board`, `variant`, `image`, `root`, `out`,
-`freeze`). `manifest_only=`, `runtime=`, `no_cache=` and `micropython=` match
+(`micropython_ref`, `micropython_repo`, `port`, `board`, `variant`, `image`,
+`root`, `out`, `freeze`). `manifest_only=`, `runtime=`, `no_cache=` and `micropython=` match
 the other flags. Errors are raised as `click.ClickException`.
 
 ## Thanks

@@ -1,8 +1,8 @@
 # Build cache: a host-side clone with a worktree per commit
 
 **Status:** built (2026-12-04), the default build path. Agreed: keep the
-in-container clone as `--no-cache`. Open: whether `_frozen` records the commit,
-and shared submodules (below).
+in-container clone as `--no-cache`. Decided 2026-12-07: `_frozen` stays as
+it is. Open: shared submodules (below).
 
 ## Why
 
@@ -114,10 +114,16 @@ against temp dirs.
 
 ## Open
 
-- **Record the commit in `_frozen`?** e.g. `MICROPYTHON = '<sha>'` alongside
-  `MODULES`. Additive, but `_frozen` is the one contract. Not done.
-- **Submodules per worktree.** Each new worktree fetches its submodules again.
-  `git submodule update --reference` against a shared store would stop that;
-  worth it if many refs are kept.
+- **Record the commit in `_frozen`?** No (decided 2026-12-07): `_frozen`
+  stays `MODULES` only. `os.uname().version` already names the build.
+- **Submodules per worktree.** MicroPython keeps its third-party code in git
+  submodules under `lib/` (pico-sdk, tinyusb, mbedtls, micropython-lib,
+  berkeley-db, ...), and `build.sh`'s `make submodules` fetches the ones the
+  port and board need into the worktree. Each new worktree fetches its own
+  again. Measured 2026-12-07: the v1.29.0 rp2 worktree holds 100 MB of
+  submodule checkouts and 67 MB of their git objects (in
+  `micropython.git/worktrees/<sha>/modules`). Fork builds make this matter
+  more, since every fork tag is a new commit. `git submodule update
+  --reference` against a shared store would stop the re-fetch; not started.
 - **Hardware.** rp2 passed on the cached path (2026-12-04); esp32 still needs
   a pass on it (`hardware-verification.md`).
