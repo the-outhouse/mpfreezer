@@ -6,8 +6,8 @@ build spec comes from a root-level `freezer:` block in any YAML file, from the
 command line, or both, with flags overriding the file key by key (config.py).
 Then: check MicroPython out in the host-side cache (cache.py; or --no-cache,
 --micropython) -> generate the manifest, the `_frozen` presence marker and the
-build script -> run the containerised build -> drop the image at `out` and
-print the flash command. `mpfreezer cache list|prune` manage the cache.
+build script -> run the containerised build -> drop the image at `out`, report
+the REPL banner found in it (banner.py), and print the flash command. `mpfreezer cache list|prune` manage the cache.
 --manifest-only runs everything *except* the container build, so the whole
 tier is verifiable without a toolchain.
 
@@ -26,6 +26,7 @@ import time
 import click
 
 from . import __version__
+from . import banner
 from . import build as build_mod
 from . import cache
 from . import config as freeze_config
@@ -47,6 +48,9 @@ def main():
                 type=click.Path(exists=True, dir_okay=False))
 @click.option("--ref", "micropython_ref", default=None, metavar="REF",
               help="MicroPython git tag/branch to build (freezer: micropython_ref).")
+@click.option("--repo", "micropython_repo", default=None, metavar="URL|DIR",
+              help="The MicroPython repo to fetch it from, e.g. a fork "
+                   "(freezer: micropython_repo). Default: MicroPython's own.")
 @click.option("--port", default=None, help="ports/<port>, e.g. esp32.")
 @click.option("--board", default=None, help="BOARD=<board>, e.g. ESP32_GENERIC.")
 @click.option("--variant", default=None, help="BOARD_VARIANT=<variant>, e.g. SPIRAM.")
@@ -87,8 +91,8 @@ def build_firmware(config_file=None, overrides=None, manifest_only=False,
                    runtime=None, no_cache=False, micropython=None):
     """Build (or with *manifest_only*, describe) the firmware the spec declares.
 
-    *overrides* maps spec keys (micropython_ref, port, board, variant, image,
-    root, out, freeze) to values that replace the file's; see config.resolve.
+    *overrides* maps spec keys (micropython_ref, micropython_repo, port, board,
+    variant, image, root, out, freeze) to values that replace the file's; see config.resolve.
     MicroPython comes from the host-side cache (cache.py) unless *no_cache*
     (cloned in the container) or *micropython* (a checkout to build as it is).
     Raises click.ClickException with a readable message on a bad spec or a
@@ -102,6 +106,12 @@ def build_firmware(config_file=None, overrides=None, manifest_only=False,
         manifest_mod.validate_entries(spec["freeze"])
     except ValueError as e:
         raise click.ClickException("{}: {}".format(name, e))
+    source = spec["micropython_repo"]
+    if no_cache and ports.is_local_repo(source):
+        raise click.ClickException(
+            "--no-cache clones in the container, which can't see micropython_repo "
+            "{}: build from the cache (no --no-cache), or push it and give its "
+            "URL".format(source))
 
     try:
         # --manifest-only still resolves the runtime so the printed command is the
@@ -120,14 +130,15 @@ def build_firmware(config_file=None, overrides=None, manifest_only=False,
             if manifest_only:
                 # Prepares nothing: shows the worktree the ref was last fetched
                 # into, or where it will go.
-                sha = cache.cached_commit(root, ref)
+                sha = cache.cached_commit(root, ref, source=source)
                 tree = cache.worktree_dir(root, sha or "<commit of {}>".format(ref))
                 _build(spec, name, runtime, True, tree, mount=root,
                        how="the cache ({})".format(
                            "commit " + sha[:12] if sha else "not fetched yet"),
                        read_tree=bool(sha) and os.path.isdir(tree))
             else:
-                with cache.checkout(root, ref, log=click.echo) as (sha, tree):
+                with cache.checkout(root, ref, log=click.echo,
+                                    source=source) as (sha, tree):
                     _build(spec, name, runtime, False, tree, mount=root,
                            how="the cache, commit {}".format(sha[:12]))
     except (build_mod.FreezeBuildError, ports.PortError, cache.CacheError) as e:
@@ -142,7 +153,7 @@ def _build(spec, name, runtime, manifest_only, micropython_dir, mount, how,
     *mount* is the host dir mounted at its own path to provide it (None for
     the in-container clone). The esp-idf image and the MCU are read from that
     tree when it's on the host (*read_tree*, default: whenever *mount*), else
-    from GitHub at the ref.
+    from GitHub at the ref (refused for a repo that isn't on GitHub).
     """
     port = spec["port"]
     board_name = spec["board"]
@@ -150,15 +161,16 @@ def _build(spec, name, runtime, manifest_only, micropython_dir, mount, how,
     entries = spec["freeze"]
     out_path = spec["out"]
     read_tree = bool(mount) if read_tree is None else read_tree
+    source = spec["micropython_repo"]
     fetch = (ports.read_from_checkout(micropython_dir) if read_tree
-             else ports.fetch_from_github)
+             else ports.from_repo(source))
 
     # The stock manifest our generated one includes first, so the firmware
     # keeps _boot.py et al. (a filesystem) rather than only our modules.
     base = ports.base_manifest_source(port, board_name, micropython_dir)
     script = build_mod.render_build_script(
         port, board_name, ref, os.path.basename(out_path), variant=spec["variant"],
-        micropython_dir=micropython_dir, clone=mount is None)
+        micropython_dir=micropython_dir, clone=mount is None, repo=source)
     # An explicit image: wins; otherwise it's chosen for the tree (esp32 reads
     # the esp-idf version MicroPython pins).
     image, image_how = ports.resolve_image(
@@ -182,7 +194,8 @@ def _build(spec, name, runtime, manifest_only, micropython_dir, mount, how,
         board = board_name + ("/" + spec["variant"] if spec["variant"] else "")
         click.echo("Freezing {} module(s) from {} ({}/{}): {}".format(
             len(entries), name, port, board, ", ".join(entries)))
-        click.echo("MicroPython {}: {} ({}).".format(ref, how, micropython_dir))
+        from_where = "" if source == ports.MICROPYTHON_REPO else " from " + source
+        click.echo("MicroPython {}{}: {} ({}).".format(ref, from_where, how, micropython_dir))
         click.echo("Building in {} ({}).".format(image, image_how))
 
         if manifest_only:
@@ -192,6 +205,9 @@ def _build(spec, name, runtime, manifest_only, micropython_dir, mount, how,
         os.makedirs(os.path.dirname(out_path), exist_ok=True)
         build_mod.run(argv, log=click.echo, on_interrupt=[runtime, "rm", "-f", container])
         click.echo("Built {}".format(os.path.relpath(out_path)))
+        with open(out_path, "rb") as f:
+            for line in banner.report(f.read(), mcu):
+                click.echo(line)
         click.echo("Flash it:  " + build_mod.flash_hint(port, out_path, mcu, offset))
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -217,8 +233,8 @@ def cache_list():
     for entry in found:
         used = (time.strftime("%Y-%m-%d %H:%M", time.localtime(entry["last_used"]))
                 if entry["last_used"] else "never")
-        click.echo("{}  {}  {}".format(entry["sha"][:12], used,
-                                       ", ".join(entry["refs"]) or "-"))
+        refs = ", ".join(cache.describe_ref(r) for r in entry["refs"])
+        click.echo("{}  {}  {}".format(entry["sha"][:12], used, refs or "-"))
 
 
 @cache_group.command("prune")
