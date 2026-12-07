@@ -1,6 +1,6 @@
 # Hardware verification
 
-**Status:** open (2026-12-04). Both ports have **passed** on the host-side
+**Status:** DONE (closed 2026-12-07). Both ports have **passed** on the host-side
 cache, the default build path (`build-cache.md`): rp2 on a Pico (RPI_PICO),
 esp32 on an ESP32-C5 and an ESP32-P4 (below). esp32 also passed on a D1 mini
 with the in-container clone, now `--no-cache`.

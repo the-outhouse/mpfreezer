@@ -10,14 +10,14 @@ the `_frozen` marker) is out of scope here and lives in its own docs, e.g. its
 
 ## Current sketches
 
-- [hardware-verification.md](hardware-verification.md) — what has and hasn't
-  been built and flashed on a real board, per port. Both ports passed on the
+- [hardware-verification.md](hardware-verification.md) — what has been built
+  and flashed on a real board, per port. DONE: both ports passed on the
   cache 2026-12-04 (rp2 on a Pico; esp32 on a C5 and a P4), and esp32 with
-  the in-container clone 2026-12-03.
+  the in-container clone 2026-12-03. Add to it when a port's row changes.
 - [build-cache.md](build-cache.md) — a host-side MicroPython clone with a
-  worktree per commit, so builds stop re-cloning. Planned and built
-  2026-12-04; open: shared submodules.
+  worktree per commit, so builds stop re-cloning. DONE: built 2026-12-04;
+  shared submodules deferred 2026-12-07.
 - [fork-builds.md](fork-builds.md) — build MicroPython from another repo (a
   fork with unreleased fixes) through a `micropython_repo:` key, and keep the
   REPL banner under the 130 bytes a CP2102 console can take. Built
-  2026-12-07; left: a build from a real fork.
+  2026-12-07, and from the real fork; left: flashing it on a CP2102 board.
