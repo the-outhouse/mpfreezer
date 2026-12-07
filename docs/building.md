@@ -11,6 +11,7 @@ the worked example: a package (`greet/`) and a module (`where.py`) under
 | `esp32-s3.yaml` | esp32 / ESP32_GENERIC_S3 | v1.28.0 |
 | `esp32-c5.yaml` | esp32 / ESP32_GENERIC_C5 | v1.28.0 |
 | `esp32-p4.yaml` | esp32 / ESP32_GENERIC_P4, variant `PRE_REV3` (silicon before rev 3) | v1.29.0 |
+| `esp32-fork.yaml` | esp32 / ESP32_GENERIC, variant `MPEXEC`, from a fork (`micropython_repo:`) | v1.29.0-mpexec.3 |
 
 The versions differ on purpose, so a release is checked on more than one.
 

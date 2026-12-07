@@ -1,7 +1,7 @@
 # Fork builds: MicroPython from another repo
 
-**Status:** built (2026-12-07), not yet built from a real fork. Done as
-planned below, with these decisions:
+**Status:** built (2026-12-07), and built from the real fork; not yet
+flashed. Done as planned below, with these decisions:
 
 - `micropython_repo:` / `--repo`, a URL or a path; a path is relative like
   the other paths. Fetched refs are `refs/mpfreezer/<repo-key>/<ref>`;
@@ -10,7 +10,8 @@ planned below, with these decisions:
   upstream; `.json` index files now hold `{"repo", "ref"}` (old bare strings
   read as upstream's).
 - `--no-cache` with a path is **refused** rather than mounted: a cached build
-  covers it.
+  covers it. So is an SSH URL (2026-12-07): the container has no keys, and
+  the cache fetches SSH with the host's.
 - The tag-move warning compares the commits `refs/tags/<ref>` peels to,
   before and after.
 - Clean worktrees use `git reset --hard HEAD` (index too, not only the
@@ -24,8 +25,17 @@ planned below, with these decisions:
 - A real rp2 build (2026-12-07) from the cache gave `v1.29.0` in the banner,
   107 bytes, and a clean worktree; a second build was byte-identical in 3.3s.
 
-Left: build from a real fork (mpexec's), on a CP2102 board if it's an esp32
-one, and check the reported banner against what mpremote sees.
+- **The real fork** (2026-12-07, `examples/demo/esp32-fork.yaml`):
+  the-outhouse/micropython at `v1.29.0-mpexec.3`, ESP32_GENERIC variant
+  MPEXEC, `docker.io/espressif/idf:v5.5.2` read from the fork through GitHub,
+  2m09s cold. The first build's banner was `MicroPython 95d64b63ea`: the
+  fork's tags are lightweight, and only annotated tags were being kept in
+  `refs/tags/`. Fixed by reading the fetch's FETCH_HEAD, which says `tag`
+  for both; the rebuild (27s) gave `v1.29.0-mpexec.3`, 126 bytes, with
+  `machine` `Generic ESP32 module with ESP32, mpexec`, matching mpexec's own
+  `.3` image.
+
+Left: flash it on a CP2102 board (a D1 mini) and check mpremote doesn't hang.
 
 ## Why
 
