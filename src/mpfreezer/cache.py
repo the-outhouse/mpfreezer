@@ -1,26 +1,30 @@
 """The host-side MicroPython cache: one bare clone, a worktree per commit.
 
     cache_dir()                 -> where the cache lives
-    checkout(root, ref)         -> context manager: (sha, worktree) ready to mount,
-                                   locked for the build
-    cached_commit(root, ref)    -> the commit a ref was last fetched at, or None
+    checkout(root, ref, repo=)  -> context manager: (sha, worktree) ready to mount,
+                                   clean and locked for the build
+    cached_commit(root, repo, ref) -> the commit a ref was last fetched at, or None
     entries(root) / prune(...)  -> what `mpfreezer cache list` / `prune` show and remove
 
 Layout under the cache dir:
 
-    micropython.git/          bare repo; fetches name MicroPython's GitHub URL
-    refs/mpfreezer/<ref>      (in it) each ref as last fetched, for offline reuse
+    micropython.git/          bare repo; fetches name the repo's URL (or path)
+    refs/mpfreezer/<key>/<ref> (in it) each ref as last fetched, for offline
+                              reuse; <key> is a short hash of the repo
     refs/tags/<ref>           (in it) the same, when the ref is an annotated tag
     worktrees/<sha>/          one checkout per commit; build dirs and submodules inside
-    worktrees/<sha>.json      {"refs": [...], "last_used": <epoch>}
+    worktrees/<sha>.json      {"refs": [{"repo", "ref"}...], "last_used": <epoch>}
     worktrees/<sha>.lock      held for the whole build in that worktree
     lock                      held while fetching, adding or removing worktrees
 
 Keyed by commit, not ref: a tag is fixed, but a branch moves, and a ref-keyed
-worktree would quietly build an old commit. The worktree is mounted into the
+worktree would quietly build an old commit. Keyed by commit, not repo, too:
+a commit that's in upstream and a fork is one worktree. The worktree is mounted into the
 container at its own host path (its `.git` file names the repo by absolute
 path), so the build writes into it and the next build of that commit is
-incremental. See docs/todos/build-cache.md.
+incremental. Each build starts by restoring the worktree's tracked files,
+so MicroPython's version isn't `-dirty`. See docs/todos/build-cache.md and
+fork-builds.md.
 
 `run_git()` is the seam that shells out; every function that runs git takes a
 `git` parameter defaulting to it, so tests pass a fake (or patch run_git).
@@ -28,6 +32,7 @@ Everything else is file handling, tested against temp dirs.
 """
 
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -72,9 +77,35 @@ def worktree_dir(root, sha):
     return os.path.join(root, "worktrees", sha)
 
 
-def fetched_ref(ref):
-    """The local ref a fetch of *ref* is stored under."""
-    return "refs/mpfreezer/" + ref
+def repo_key(repo):
+    """A short, stable name for *repo* (a URL or an absolute path) in ref names.
+
+    A trailing `/` or `.git` doesn't make a different repo.
+    """
+    normal = repo.strip().rstrip("/")
+    if normal.endswith(".git"):
+        normal = normal[:-4]
+    return hashlib.sha1(normal.encode("utf-8")).hexdigest()[:12]
+
+
+def fetched_ref(repo, ref):
+    """The local ref a fetch of *ref* from *repo* is stored under.
+
+    Per repo, so `master` from upstream and from a fork don't land on one ref.
+    """
+    return "refs/mpfreezer/{}/{}".format(repo_key(repo), ref)
+
+
+def _fetched_refs(repo, ref):
+    """Where *ref* from *repo* may have been stored, newest scheme first.
+
+    Before fork builds (2026-12-07) refs went to refs/mpfreezer/<ref>, and
+    they were all upstream's.
+    """
+    found = [fetched_ref(repo, ref)]
+    if repo_key(repo) == repo_key(ports.MICROPYTHON_REPO):
+        found.append("refs/mpfreezer/" + ref)
+    return found
 
 
 def check_ref(ref):
@@ -135,19 +166,55 @@ def _peel(git, repo, ref):
                git_dir=repo).strip()
 
 
-def _keep_tag(git, repo, ref, local):
+def _peel_any(git, repo, refs):
+    """The commit of the first of *refs* that exists. Raises CacheError if none."""
+    error = None
+    for ref in refs:
+        try:
+            sha = _peel(git, repo, ref)
+        except CacheError as e:
+            error = e
+            continue
+        if sha:
+            return sha
+    raise error or CacheError("none of {} exists".format(", ".join(refs)))
+
+
+def _keep_tag(git, repo, ref, local, log=print):
     """If *ref* fetched an annotated tag, store it as refs/tags/<ref> too.
 
     MicroPython's build names itself with `git describe --tags`, which only
     looks in refs/tags/: without this, a cached v1.29.0 calls itself by its
     commit hash. Worktrees share the bare repo's refs, so they see it.
+
+    Tags are shared by every repo, so two repos with a tag of the same name on
+    different commits move it back and forth. The build of the moment wins,
+    and its worktree is at the right commit either way; only the banner of
+    another build of the other one could be off. Warns when that happens.
     """
-    if git(["cat-file", "-t", local], git_dir=repo).strip() == "tag":
-        git(["update-ref", "refs/tags/" + ref, local], git_dir=repo)
+    if git(["cat-file", "-t", local], git_dir=repo).strip() != "tag":
+        return
+    tag = "refs/tags/" + ref
+    try:
+        before = _peel(git, repo, tag)
+    except CacheError:
+        before = ""
+    after = _peel(git, repo, local)
+    if before and before != after:
+        log("Warning: tag {} moved from {} to {}: another repo has a tag of that "
+            "name.".format(ref, before[:12], after[:12]))
+    git(["update-ref", tag, local], git_dir=repo)
 
 
-def resolve_commit(root, ref, git=None, log=print):
-    """Fetch *ref* (depth 1) and return its commit.
+def _name(source, ref):
+    """micropython <ref>, saying where from unless it's upstream."""
+    if repo_key(source) == repo_key(ports.MICROPYTHON_REPO):
+        return "micropython " + ref
+    return "micropython {} from {}".format(ref, source)
+
+
+def resolve_commit(root, ref, git=None, log=print, source=ports.MICROPYTHON_REPO):
+    """Fetch *ref* (depth 1) from the repo *source* and return its commit.
 
     If the fetch fails (offline, say) but the ref was fetched before, warns and
     uses that: right for a tag, possibly stale for a branch.
@@ -155,31 +222,32 @@ def resolve_commit(root, ref, git=None, log=print):
     git = git or run_git
     check_ref(ref)
     repo = repo_dir(root)
-    local = fetched_ref(ref)
+    local = fetched_ref(source, ref)
     try:
-        git(["fetch", "--quiet", "--depth", "1", "--no-tags", ports.MICROPYTHON_REPO,
+        git(["fetch", "--quiet", "--depth", "1", "--no-tags", source,
              "+{}:{}".format(ref, local)], git_dir=repo)
     except CacheError as e:
         try:
-            sha = _peel(git, repo, local)
+            sha = _peel_any(git, repo, _fetched_refs(source, ref))
         except CacheError:
-            raise CacheError("can't fetch micropython {}, and it isn't cached: {}".format(ref, e))
-        log("Warning: couldn't fetch micropython {}; building the copy fetched "
-            "before, {} ({})".format(ref, sha[:12], e))
+            raise CacheError("can't fetch {}, and it isn't cached: {}".format(
+                _name(source, ref), e))
+        log("Warning: couldn't fetch {}; building the copy fetched before, {} "
+            "({})".format(_name(source, ref), sha[:12], e))
         return sha
-    _keep_tag(git, repo, ref, local)
+    _keep_tag(git, repo, ref, local, log)
     return _peel(git, repo, local)
 
 
-def cached_commit(root, ref, git=None):
-    """The commit *ref* was last fetched at, or None. No network."""
+def cached_commit(root, ref, git=None, source=ports.MICROPYTHON_REPO):
+    """The commit *ref* from *source* was last fetched at, or None. No network."""
     git = git or run_git
     check_ref(ref)
     repo = repo_dir(root)
     if not os.path.exists(os.path.join(repo, "HEAD")):
         return None
     try:
-        return _peel(git, repo, fetched_ref(ref)) or None
+        return _peel_any(git, repo, _fetched_refs(source, ref)) or None
     except CacheError:
         return None
 
@@ -197,25 +265,60 @@ def ensure_worktree(root, sha, git=None):
     return path
 
 
+def clean_worktree(path, git=None, log=print):
+    """Put the worktree's tracked files back as committed. Returns the paths restored.
+
+    MicroPython names its build with `git describe --dirty`, so one modified
+    tracked file makes the banner `<tag>-dirty`, 6 bytes longer, and the
+    version read as custom. A failed esp32 configure leaves one behind (a
+    rewritten `ports/esp32/lockfiles/dependencies.lock.<mcu>`). Build dirs,
+    `managed_components/` and the submodules are ignored or untracked, so
+    they stay. Only for the cache's worktrees, never someone's own checkout.
+    """
+    git = git or run_git
+    status = git(["-C", path, "status", "--porcelain", "--untracked-files=no",
+                  "--ignore-submodules=all"])
+    changed = [line[3:] for line in status.splitlines() if line.strip()]
+    if changed:
+        git(["-C", path, "reset", "--hard", "--quiet", "HEAD"])
+        log("Restored {} modified file(s) in the worktree, so the build isn't "
+            "-dirty: {}".format(len(changed), ", ".join(changed)))
+    return changed
+
+
 def _index_path(root, sha):
     return worktree_dir(root, sha) + ".json"
 
 
 def read_index(root, sha):
-    """The worktree's {"refs": [...], "last_used": epoch}, or defaults if unrecorded."""
+    """The worktree's {"refs": [{"repo", "ref"}...], "last_used": epoch}.
+
+    Defaults if unrecorded. A ref recorded as a bare string (before fork
+    builds) was upstream's.
+    """
     try:
         with open(_index_path(root, sha)) as f:
             info = json.load(f)
     except (FileNotFoundError, ValueError):
         info = {}
-    return {"refs": list(info.get("refs", [])), "last_used": info.get("last_used", 0)}
+    refs = [r if isinstance(r, dict) else {"repo": ports.MICROPYTHON_REPO, "ref": r}
+            for r in info.get("refs", [])]
+    return {"refs": refs, "last_used": info.get("last_used", 0)}
 
 
-def record_use(root, sha, ref, now=None):
-    """Note that *ref* was built from *sha*'s worktree, now."""
+def describe_ref(entry):
+    """A recorded ref for `cache list`: the ref, with its repo unless it's upstream."""
+    if repo_key(entry["repo"]) == repo_key(ports.MICROPYTHON_REPO):
+        return entry["ref"]
+    return "{} ({})".format(entry["ref"], entry["repo"])
+
+
+def record_use(root, sha, ref, now=None, source=ports.MICROPYTHON_REPO):
+    """Note that *ref* from *source* was built from *sha*'s worktree, now."""
     info = read_index(root, sha)
-    if ref not in info["refs"]:
-        info["refs"].append(ref)
+    entry = {"repo": source, "ref": ref}
+    if entry not in info["refs"]:
+        info["refs"].append(entry)
     info["last_used"] = time.time() if now is None else now
     path = _index_path(root, sha)
     tmp = path + ".tmp"
@@ -225,8 +328,9 @@ def record_use(root, sha, ref, now=None):
 
 
 @contextlib.contextmanager
-def checkout(root, ref, git=None, log=print):
-    """Yield (sha, worktree) for *ref*, fetched and checked out, locked for the build.
+def checkout(root, ref, git=None, log=print, source=ports.MICROPYTHON_REPO):
+    """Yield (sha, worktree) for *ref* from the repo *source*, fetched, checked
+    out and clean, locked for the build.
 
     The cache lock covers fetching and adding the worktree; the worktree's own
     lock covers the build, so two builds of one commit queue rather than share
@@ -236,7 +340,7 @@ def checkout(root, ref, git=None, log=print):
     cache_lock = os.path.join(root, "lock")
     with locked(cache_lock):
         ensure_repo(root, git)
-        sha = resolve_commit(root, ref, git, log)
+        sha = resolve_commit(root, ref, git, log, source)
     tree_lock = worktree_dir(root, sha) + ".lock"
     try:
         held = locked(tree_lock, blocking=False)
@@ -248,14 +352,18 @@ def checkout(root, ref, git=None, log=print):
     try:
         with locked(cache_lock):  # prune may have removed it while we waited
             path = ensure_worktree(root, sha, git)
-        record_use(root, sha, ref)
+        clean_worktree(path, git, log)
+        record_use(root, sha, ref, source=source)
         yield sha, path
     finally:
         held.__exit__(None, None, None)
 
 
 def entries(root):
-    """The cached worktrees, least recently used first: dicts of sha, path, refs, last_used."""
+    """The cached worktrees, least recently used first: dicts of sha, path, refs, last_used.
+
+    *refs* as read_index gives them.
+    """
     found = []
     base = os.path.join(root, "worktrees")
     for name in sorted(os.listdir(base)) if os.path.isdir(base) else []:
