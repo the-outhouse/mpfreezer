@@ -13,7 +13,8 @@ YAML mpyaml can't read included. mpyaml also has no floats, so
 Relative paths depend on where they came from: `root:`/`out:` in the file are
 relative to the YAML file's directory; overrides (the command line) are relative
 to the current directory. So a file means the same thing wherever the command is
-run from.
+run from. `micropython_repo:` follows the same rule when it's a path rather
+than a URL.
 
 See docs/design.md.
 """
@@ -23,13 +24,17 @@ import re
 
 import mpyaml
 
+from . import ports
+
 # Build coordinates a firmware build cannot proceed without. `image` is optional:
 # without it, ports.resolve_image picks the one the port and ref need (for esp32,
 # the esp-idf version MicroPython pins at that ref). Set it to override that;
 # use a fully-qualified name (e.g. docker.io/espressif/idf:v5.5.1) so it resolves
 # without depending on the host's unqualified-search config.
 _REQUIRED = ("micropython_ref", "port", "board", "out")
-_OPTIONAL = ("variant", "image")
+# `micropython_repo` defaults to MicroPython's own; a fork's URL, or a local
+# clone's path, builds from there instead (docs/todos/fork-builds.md).
+_OPTIONAL = ("variant", "image", "micropython_repo")
 _PATHS = ("root", "out")
 _KNOWN = _REQUIRED + _OPTIONAL + _PATHS + ("freeze",)
 
@@ -106,6 +111,8 @@ def resolve(config_file=None, overrides=None, cwd=None):
     for key in _PATHS:
         if spec.get(key):
             spec[key] = os.path.normpath(os.path.join(base, str(spec[key])))
+    if spec.get("micropython_repo"):
+        spec["micropython_repo"] = _repo(str(spec["micropython_repo"]), base)
     spec.setdefault("root", base)
 
     for key, value in (overrides or {}).items():
@@ -113,10 +120,19 @@ def resolve(config_file=None, overrides=None, cwd=None):
             continue
         if key in _PATHS:
             value = os.path.normpath(os.path.join(cwd, value))
+        elif key == "micropython_repo":
+            value = _repo(value, cwd)
         elif key == "freeze":
             value = list(value)
         spec[key] = value
     return spec
+
+
+def _repo(repo, base):
+    """A micropython_repo as given if it's a URL; made absolute from *base* if a path."""
+    if ports.is_local_repo(repo):
+        return os.path.normpath(os.path.join(base, os.path.expanduser(repo)))
+    return repo
 
 
 def build_spec(spec):
@@ -124,8 +140,9 @@ def build_spec(spec):
 
     Fails fast (before the long container build) naming every missing
     coordinate, an unknown key (a typo would otherwise be silently ignored), or a
-    missing/empty/non-list `freeze:`. Coordinates are returned as strings and
-    `variant` is always present (None when unset).
+    missing/empty/non-list `freeze:`. Coordinates are returned as strings,
+    `variant` is always present (None when unset), and so is
+    `micropython_repo` (MicroPython's own when unset).
     """
     unknown = sorted(k for k in spec if k not in _KNOWN)
     if unknown:
@@ -144,5 +161,6 @@ def build_spec(spec):
         if result.get(key) is not None:
             result[key] = str(result[key])
     result.setdefault("variant", None)
+    result["micropython_repo"] = result.get("micropython_repo") or ports.MICROPYTHON_REPO
     result["freeze"] = [str(e) for e in entries]
     return result
