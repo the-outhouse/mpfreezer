@@ -19,5 +19,5 @@ the `_frozen` marker) is out of scope here and lives in its own docs, e.g. its
   shared submodules deferred 2026-12-07.
 - [fork-builds.md](fork-builds.md) — build MicroPython from another repo (a
   fork with unreleased fixes) through a `micropython_repo:` key, and keep the
-  REPL banner under the 130 bytes a CP2102 console can take. Built
-  2026-12-07, and from the real fork; left: flashing it on a CP2102 board.
+  REPL banner under the 130 bytes a CP2102 console can take. DONE
+  2026-12-07: built from the real fork, passed on a D1 mini.

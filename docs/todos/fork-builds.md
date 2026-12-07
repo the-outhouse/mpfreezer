@@ -1,7 +1,7 @@
 # Fork builds: MicroPython from another repo
 
-**Status:** built (2026-12-07), and built from the real fork; not yet
-flashed. Done as planned below, with these decisions:
+**Status:** DONE (2026-12-07): built from the real fork and passed on a D1
+mini (CP2102). Done as planned below, with these decisions:
 
 - `micropython_repo:` / `--repo`, a URL or a path; a path is relative like
   the other paths. Fetched refs are `refs/mpfreezer/<repo-key>/<ref>`;
@@ -35,7 +35,12 @@ flashed. Done as planned below, with these decisions:
   `machine` `Generic ESP32 module with ESP32, mpexec`, matching mpexec's own
   `.3` image.
 
-Left: flash it on a CP2102 board (a D1 mini) and check mpremote doesn't hang.
+- **On hardware** (2026-12-07): that image on a D1 mini (ESP32_GENERIC,
+  CP2102 console). Erased, then written at 0x1000. `os.uname()` gave
+  `v1.29.0-mpexec.3` and `Generic ESP32 module with ESP32, mpexec`, as the
+  report said; a filesystem, `_frozen.MODULES` matched, `greet` and `where`
+  came from flash. mpexec's `tests/ad-hoc/repl-hang-host.py --rounds 40`
+  gave `HANGS 0 / 40`: 126 bytes stays clear of the CP2102 replay.
 
 ## Why
 

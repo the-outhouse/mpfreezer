@@ -39,6 +39,14 @@ How to run each step: `docs/building.md`, with `examples/demo/`.
 
 ## Passed
 
+- **esp32 from a fork**, 2026-12-07: a D1 mini (ESP32_GENERIC, CP2102),
+  the-outhouse/micropython at v1.29.0-mpexec.3, variant MPEXEC,
+  `docker.io/espressif/idf:v5.5.2`, rootless podman, from the cache
+  (`examples/demo/esp32-fork.yaml`). Erase, then `write-flash -z 0x1000`; a
+  filesystem, `_frozen.MODULES` matched, frozen modules imported from flash,
+  and the 126-byte banner didn't hang mpremote (0 hangs in 40 rounds of
+  mpexec's `repl-hang-host.py`; `fork-builds.md`).
+
 - **esp32**, 2026-12-04: an ESP32-P4 (rev v1.3, so pre-rev3), ESP32_GENERIC_P4
   with `variant: PRE_REV3`, MicroPython v1.29.0, `docker.io/espressif/idf:v5.5.2`
   (from `dependencies.lock.esp32p4`), rootless podman, from the cache
