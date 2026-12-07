@@ -13,7 +13,8 @@ a local checkout, because our build clones MicroPython inside the container.
 
 `fetch(ref, path)` returns the text of a file in the MicroPython repo at *ref*,
 or None if there's no such file. `fetch_from_github` is the one network
-boundary; `read_from_checkout` reads a local tree instead (a cached build reads
+boundary (`from_repo` points it at a fork on GitHub, and refuses a repo
+elsewhere); `read_from_checkout` reads a local tree instead (a cached build reads
 its own worktree, so the image matches the tree exactly). Everything else here
 is pure and unit-tested with a fake fetch.
 """
@@ -25,7 +26,14 @@ import urllib.error
 import urllib.request
 
 MICROPYTHON_REPO = "https://github.com/micropython/micropython"
-_RAW = "https://raw.githubusercontent.com/micropython/micropython/{ref}/{path}"
+_RAW = "https://raw.githubusercontent.com/{owner}/{name}/{ref}/{path}"
+
+# A URL git understands (scheme://...) or scp-like (host:path, user@host:path).
+# Anything else is a path. One letter before the colon is a Windows drive.
+_URL = re.compile(r"^(?:[A-Za-z][A-Za-z0-9+.-]*://|[^/\\]{2,}:)")
+_GITHUB = re.compile(
+    r"^(?:https?://(?:[^@/]+@)?github\.com/|(?:ssh://)?git@github\.com[:/])"
+    r"([\w.-]+)/([\w.-]+?)(?:\.git)?/?$")
 
 _ESP_IDF_IMAGE = "docker.io/espressif/idf:{}"
 _ARM_IMAGE = "docker.io/micropython/build-micropython-arm:trixie"
@@ -206,6 +214,36 @@ def esp32_flash_target(board, ref, fetch=None):
     return mcu, flash_offset_from_board_json(board_json)
 
 
+def is_local_repo(repo):
+    """Whether a micropython_repo is a path on this machine rather than a URL."""
+    return not _URL.match(repo)
+
+
+def github_repo(repo):
+    """(owner, name) of a GitHub repo URL (https or ssh), or None for anything else."""
+    match = _GITHUB.match(repo.strip())
+    return match.groups() if match else None
+
+
+def from_repo(repo):
+    """A fetch(ref, path) that reads *repo* through GitHub without a checkout.
+
+    Only a GitHub repo can be read that way; for anything else the fetch
+    raises PortError saying what to do instead.
+    """
+    found = github_repo(repo)
+    if found is None:
+        def refuse(ref, path, timeout=None):
+            raise PortError(
+                "can't read {} from {} without a checkout (only a GitHub repo "
+                "can be): set image:, or build from the cache once so the "
+                "checkout is there".format(path, repo))
+        return refuse
+    if found == github_repo(MICROPYTHON_REPO):
+        return lambda ref, path, timeout=15: fetch_from_github(ref, path, timeout)
+    return lambda ref, path, timeout=15: fetch_from_github(ref, path, timeout, repo=found)
+
+
 def read_from_checkout(tree):
     """A fetch(ref, path) that reads a MicroPython checkout at *tree* instead of GitHub.
 
@@ -221,13 +259,14 @@ def read_from_checkout(tree):
     return fetch
 
 
-def fetch_from_github(ref, path, timeout=15):
-    """Return the text of *path* in the MicroPython repo at *ref*, or None on a 404.
+def fetch_from_github(ref, path, timeout=15, repo=("micropython", "micropython")):
+    """Return the text of *path* in a GitHub repo at *ref*, or None on a 404.
 
-    Any other failure (no network, a server error) raises PortError rather than
-    returning None, so a flaky connection can't quietly pick the fallback.
+    *repo* is (owner, name), MicroPython's own by default. Any other failure
+    (no network, a server error) raises PortError rather than returning None,
+    so a flaky connection can't quietly pick the fallback.
     """
-    url = _RAW.format(ref=ref, path=path)
+    url = _RAW.format(owner=repo[0], name=repo[1], ref=ref, path=path)
     try:
         with urllib.request.urlopen(url, timeout=timeout) as response:
             return response.read().decode("utf-8")
