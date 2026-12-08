@@ -135,7 +135,9 @@ By default, from a cache on the host: one bare clone and a `git worktree`
 per commit, under `$MPFREEZER_CACHE`, else `$XDG_CACHE_HOME/mpfreezer`, else
 `~/.cache/mpfreezer`. Each build fetches the ref (depth 1) and resolves it to
 a commit, so a branch moves on and a tag stays put; offline, the commit
-fetched last time is used, with a warning. The worktree is mounted read-write
+fetched last time is used, with a warning. A branch or commit is fetched back
+to the nearest release tag (`v1.2.3...`, its repo's or upstream's), so its
+banner reads `v1.29.0-7.g<hash>`, not a bare commit. The worktree is mounted read-write
 into the container at its own path, and the build leaves its submodules and
 build dir there, so the next build of that commit is incremental. Builds of
 the same commit queue behind a lock. `mpfreezer cache list` shows the

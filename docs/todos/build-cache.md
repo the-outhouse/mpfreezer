@@ -41,6 +41,15 @@ worktrees/<sha>.lock      held for the whole build in that worktree
   gives `v1.29.0`, and a branch isn't made a tag. Until 2026-12-07 only
   annotated tags were kept, which missed a fork's lightweight ones
   (`fork-builds.md`); a tag is now told from a branch by FETCH_HEAD.
+- A branch or commit is fetched back to a release tag. With depth 1 it has
+  no history, so `git describe` found no tag and the banner showed the bare
+  commit (`develop-1.29` booted as `c117addbaa`, 2026-12-08). Now the
+  repo's `v[1-9].*` tags (upstream's too, for a fork) are listed with
+  `git ls-remote`, the history is deepened (50, 200, 1000) until it holds one,
+  and that tag goes into `refs/tags/` unless a tag of that name is there.
+  `rp2-mpexec-mark` now describes as `v1.29.0-1-g0bf8f64669` and upstream
+  `master` as `v1.30.0-preview-386-ge7aa3ab1ab`. No tag in reach, or
+  offline: the bare commit, with a note.
 - Offline, a ref fetched before is used from `refs/mpfreezer/<ref>`, with a
   warning (it may be stale for a branch).
 - `git worktree add --detach worktrees/<sha> <sha>` the first time; reused

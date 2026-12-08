@@ -121,7 +121,8 @@ The banner is `MicroPython <tag> on <date>; <board> with <mcu>`, then
 - **A longer tag.** `v1.29.0-mpexec.3` is 9 bytes more than `v1.29.0`.
 - **No tag at all.** A branch build shows the commit (`0fd6c573ea`, 10) and
   a commit after a tag in history shows `v1.29.0-12.g<10 hex>`, 14 more.
-  The cache's depth-1 fetch usually means the bare commit.
+  The cache's depth-1 fetch meant the bare commit, until it learned to
+  fetch a branch back to its release tag (2026-12-08, `build-cache.md`).
 - **`-dirty` (6 more).** Any modified tracked file in the worktree. A failed
   esp32 configure leaves a rewritten `lockfiles/dependencies.lock.<mcu>`
   (seen 2026-12-04 with the P4), so the next build of that commit would

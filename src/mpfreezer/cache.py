@@ -11,7 +11,8 @@ Layout under the cache dir:
     micropython.git/          bare repo; fetches name the repo's URL (or path)
     refs/mpfreezer/<key>/<ref> (in it) each ref as last fetched, for offline
                               reuse; <key> is a short hash of the repo
-    refs/tags/<ref>           (in it) the same, when the ref is a tag
+    refs/tags/<ref>           (in it) the same, when the ref is a tag; for a
+                              branch, the release tag its history reaches
     worktrees/<sha>/          one checkout per commit; build dirs and submodules inside
     worktrees/<sha>.json      {"refs": [{"repo", "ref"}...], "last_used": <epoch>}
     worktrees/<sha>.lock      held for the whole build in that worktree
@@ -195,7 +196,7 @@ def fetched_a_tag(repo, ref):
 
 
 def _keep_tag(git, repo, ref, local, log=print):
-    """If *ref* fetched a tag, store it as refs/tags/<ref> too.
+    """*ref* fetched a tag: store it as refs/tags/<ref> too.
 
     MicroPython's build names itself with `git describe --tags`, which only
     looks in refs/tags/: without this, a cached v1.29.0 calls itself by its
@@ -208,8 +209,6 @@ def _keep_tag(git, repo, ref, local, log=print):
     and its worktree is at the right commit either way; only the banner of
     another build of the other one could be off. Warns when that happens.
     """
-    if not fetched_a_tag(repo, ref):
-        return
     tag = "refs/tags/" + ref
     try:
         before = _peel(git, repo, tag)
@@ -222,6 +221,86 @@ def _keep_tag(git, repo, ref, local, log=print):
     git(["update-ref", tag, local], git_dir=repo)
 
 
+# The tags MicroPython's makeversionhdr.py names a build by (`git describe
+# --match`), and how far back to look for one, in deepening steps.
+_RELEASE_TAGS = "v[1-9].*"
+_DEEPEN_STEPS = (50, 200, 1000)
+
+
+def _release_tags(git, source, log=print):
+    """{commit: tag} for *source*'s release tags, and upstream's for a fork.
+
+    From `git ls-remote`, so nothing is fetched. An annotated tag's peeled
+    `^{}` line gives its commit. A fork's tag wins over upstream's on the same
+    commit. A repo that can't be listed is skipped.
+    """
+    sources = [source]
+    if repo_key(source) != repo_key(ports.MICROPYTHON_REPO):
+        sources.append(ports.MICROPYTHON_REPO)
+    found = {}
+    for repo in reversed(sources):
+        try:
+            listing = git(["ls-remote", "--tags", repo, _RELEASE_TAGS])
+        except CacheError as e:
+            log("Warning: couldn't list {}'s tags, so the banner may show a bare "
+                "commit: {}".format(repo, e))
+            continue
+        tags = {}
+        for line in listing.splitlines():
+            sha, _, name = line.partition("\t")
+            if not name.startswith("refs/tags/"):
+                continue
+            name = name[len("refs/tags/"):]
+            if name.endswith("^{}"):
+                tags[name[:-3]] = sha
+            else:
+                tags.setdefault(name, sha)
+        found.update({sha: name for name, sha in sorted(tags.items())})
+    return found
+
+
+def _tags_in_history(git, repo, local, tags):
+    """The (commit, tag) pairs of *tags* in the fetched history of *local*."""
+    history = git(["rev-list", local], git_dir=repo).split()
+    return [(sha, tags[sha]) for sha in history if sha in tags]
+
+
+def _reach_a_tag(git, repo, source, ref, local, log=print):
+    """For a branch or commit, fetch back to a release tag and keep it in refs/tags.
+
+    A depth-1 fetch has no history, so MicroPython's `git describe` finds no
+    tag and the build names itself by its bare commit. This deepens *ref*'s
+    history in steps until it holds a commit one of the release tags names,
+    and stores that tag, so the build reads `v1.29.0-7.g<hash>`. A tag already
+    in refs/tags stays where it is. No tag within reach: the bare commit, as
+    before, with a note.
+    """
+    tags = _release_tags(git, source, log)
+    if not tags:
+        return
+    found = _tags_in_history(git, repo, local, tags)
+    for step in _DEEPEN_STEPS:
+        if found:
+            break
+        try:
+            git(["fetch", "--quiet", "--deepen", str(step), "--no-tags", source,
+                 "+{}:{}".format(ref, local)], git_dir=repo)
+        except CacheError as e:
+            log("Warning: couldn't fetch {}'s history, so the banner will show its "
+                "commit: {}".format(_name(source, ref), e))
+            return
+        found = _tags_in_history(git, repo, local, tags)
+    if not found:
+        log("No release tag within {} commits of {}; the banner will show its "
+            "commit.".format(1 + sum(_DEEPEN_STEPS), _name(source, ref)))
+        return
+    for sha, name in found:
+        try:
+            _peel(git, repo, "refs/tags/" + name)
+        except CacheError:
+            git(["update-ref", "refs/tags/" + name, sha], git_dir=repo)
+
+
 def _name(source, ref):
     """micropython <ref>, saying where from unless it's upstream."""
     if repo_key(source) == repo_key(ports.MICROPYTHON_REPO):
@@ -232,8 +311,10 @@ def _name(source, ref):
 def resolve_commit(root, ref, git=None, log=print, source=ports.MICROPYTHON_REPO):
     """Fetch *ref* (depth 1) from the repo *source* and return its commit.
 
-    If the fetch fails (offline, say) but the ref was fetched before, warns and
-    uses that: right for a tag, possibly stale for a branch.
+    A tag is kept in refs/tags; a branch or commit is fetched back to a release
+    tag (_reach_a_tag), so either build names itself by a version. If the fetch
+    fails (offline, say) but the ref was fetched before, warns and uses that:
+    right for a tag, possibly stale for a branch.
     """
     git = git or run_git
     check_ref(ref)
@@ -251,7 +332,10 @@ def resolve_commit(root, ref, git=None, log=print, source=ports.MICROPYTHON_REPO
         log("Warning: couldn't fetch {}; building the copy fetched before, {} "
             "({})".format(_name(source, ref), sha[:12], e))
         return sha
-    _keep_tag(git, repo, ref, local, log)
+    if fetched_a_tag(repo, ref):
+        _keep_tag(git, repo, ref, local, log)
+    else:
+        _reach_a_tag(git, repo, source, ref, local, log)
     return _peel(git, repo, local)
 
 

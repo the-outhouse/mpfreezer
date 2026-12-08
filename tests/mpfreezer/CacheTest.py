@@ -15,16 +15,21 @@ class FakeGit:
     """Records git calls; answers rev-parse with a commit and status with
     *status*; can fail a subcommand. A fetch writes FETCH_HEAD naming the ref
     as a *kind* ("tag" or "branch"). With *refs* ({ref: sha}), rev-parse knows
-    only those."""
+    only those. ls-remote answers from *remote_tags* ({repo: listing}).
+    rev-list gives the fetched history, *histories[n]* after n `--deepen`
+    fetches (the last one after that); just the commit by default."""
 
     def __init__(self, sha=_SHA, fail=(), make_worktree=True, kind="branch",
-                 refs=None, status=""):
+                 refs=None, status="", remote_tags=None, histories=None):
         self.sha = sha
         self.kind = kind
         self.refs = refs
         self.status = status
         self.fail = set(fail)
         self.make_worktree = make_worktree
+        self.remote_tags = remote_tags or {}
+        self.histories = histories or [[sha]]
+        self.deepened = 0
         self.calls = []
 
     def __call__(self, args, git_dir=None):
@@ -35,7 +40,16 @@ class FakeGit:
             raise cache.CacheError("git {}: offline".format(args[0]))
         if args[0] == "status":
             return self.status
+        if args[0] == "ls-remote":
+            return self.remote_tags.get(args[2], "")
+        if args[0] == "rev-list":
+            history = self.histories[min(self.deepened, len(self.histories) - 1)]
+            return "".join(sha + "\n" for sha in history)
         if args[0] == "fetch":
+            if "--deepen" in args:
+                if "deepen" in self.fail:
+                    raise cache.CacheError("git fetch --deepen: offline")
+                self.deepened += 1
             ref = args[-1][1:].split(":")[0]
             os.makedirs(git_dir, exist_ok=True)
             with open(os.path.join(git_dir, "FETCH_HEAD"), "w") as f:
@@ -55,7 +69,7 @@ class FakeGit:
                 raise cache.CacheError("git rev-parse: no {}".format(ref))
             return self.refs[ref] + "\n"
         if args[0] == "update-ref" and self.refs is not None:
-            self.refs[args[1]] = self.refs[args[2]]
+            self.refs[args[1]] = self.refs.get(args[2], args[2])
         return ""
 
     def ran(self, *prefix):
@@ -255,6 +269,164 @@ class ResolveCommitTest(CacheTestCase):
         with self.assertRaises(cache.CacheError) as caught:
             cache.resolve_commit(self.root, "v1.29.0", git)
         self.assertIn("isn't cached", str(caught.exception))
+
+
+_TIP = "1" * 40
+_MID = "2" * 40
+_REL = "3" * 40
+
+
+def _listing(*pairs):
+    """ls-remote output for (sha, refname) pairs."""
+    return "".join("{}\t{}\n".format(sha, name) for sha, name in pairs)
+
+
+class ReachATagTest(CacheTestCase):
+    """A branch or commit is fetched back to a release tag, so the banner names
+    a version (v1.29.0-7.g<hash>), not a bare commit."""
+
+    def _git(self, histories, remote_tags=None, refs=None, fail=(), ref="master",
+             source=_UPSTREAM):
+        # rev-parse knows only *refs*: the fetched branch, and no tags unless given
+        refs = refs if refs is not None else {cache.fetched_ref(source, ref): _TIP}
+        return FakeGit(sha=_TIP, kind="branch", histories=histories, refs=refs, fail=fail,
+                       remote_tags=remote_tags if remote_tags is not None else
+                       {_UPSTREAM: _listing((_REL, "refs/tags/v1.29.0"))})
+
+    def test_TagInTheFirstFetch_IsKeptWithoutDeepening(self):
+        # Arrange
+        git = self._git([[_TIP, _REL]])
+
+        # Act
+        cache.resolve_commit(self.root, "master", git, log=self.log.append)
+
+        # Assert
+        self.assertEqual(git.deepened, 0)
+        self.assertEqual(git.ran("update-ref"), [["update-ref", "refs/tags/v1.29.0", _REL]])
+
+    def test_TagFurtherBack_DeepensUntilItsThere(self):
+        # Arrange
+        git = self._git([[_TIP], [_TIP, _MID], [_TIP, _MID, _REL]])
+
+        # Act
+        sha = cache.resolve_commit(self.root, "master", git, log=self.log.append)
+
+        # Assert
+        self.assertEqual(sha, _TIP)
+        self.assertEqual(git.deepened, 2)
+        self.assertEqual([c[c.index("--deepen") + 1] for c in git.ran("fetch") if "--deepen" in c],
+                         ["50", "200"])
+        self.assertEqual(git.ran("update-ref"), [["update-ref", "refs/tags/v1.29.0", _REL]])
+        self.assertEqual(self.log, [])
+
+    def test_AskedForReleaseTagsOnly(self):
+        # Arrange
+        git = self._git([[_TIP, _REL]])
+
+        # Act
+        cache.resolve_commit(self.root, "master", git, log=self.log.append)
+
+        # Assert — the tags makeversionhdr.py's `git describe --match` takes
+        self.assertEqual(git.ran("ls-remote"), [["ls-remote", "--tags", _UPSTREAM, "v[1-9].*"]])
+
+    def test_AnnotatedTag_UsesItsPeeledCommit(self):
+        # Arrange — the tag object's sha first, then the commit it names
+        tags = {_UPSTREAM: _listing(("a" * 40, "refs/tags/v1.29.0"),
+                                    (_REL, "refs/tags/v1.29.0^{}"))}
+        git = self._git([[_TIP, _REL]], remote_tags=tags)
+
+        # Act
+        cache.resolve_commit(self.root, "master", git, log=self.log.append)
+
+        # Assert
+        self.assertEqual(git.ran("update-ref"), [["update-ref", "refs/tags/v1.29.0", _REL]])
+
+    def test_Fork_ListsUpstreamToo_AndItsOwnTagWins(self):
+        # Arrange — a fork may not carry upstream's tags; on one commit, its own wins
+        tags = {_FORK: _listing((_TIP, "refs/tags/v1.29.0-outhouse.1")),
+                _UPSTREAM: _listing((_TIP, "refs/tags/v1.29.0-other"),
+                                    (_REL, "refs/tags/v1.29.0"))}
+        git = self._git([[_TIP, _MID, _REL]], remote_tags=tags, ref="develop-1.29",
+                        source=_FORK)
+
+        # Act
+        cache.resolve_commit(self.root, "develop-1.29", git, log=self.log.append, source=_FORK)
+
+        # Assert
+        self.assertEqual([c[2] for c in git.ran("ls-remote")], [_UPSTREAM, _FORK])
+        self.assertEqual(git.ran("update-ref"),
+                         [["update-ref", "refs/tags/v1.29.0-outhouse.1", _TIP],
+                          ["update-ref", "refs/tags/v1.29.0", _REL]])
+
+    def test_TagAlreadyInRefsTags_IsNotMoved(self):
+        # Arrange
+        local = cache.fetched_ref(_UPSTREAM, "master")
+        git = self._git([[_TIP, _REL]], refs={local: _TIP, "refs/tags/v1.29.0": _REL})
+
+        # Act
+        cache.resolve_commit(self.root, "master", git, log=self.log.append)
+
+        # Assert
+        self.assertEqual(git.ran("update-ref"), [])
+
+    def test_NoTagWithinReach_NotesItAndBuildsAnyway(self):
+        # Arrange
+        git = self._git([[_TIP], [_TIP, _MID]])
+
+        # Act
+        sha = cache.resolve_commit(self.root, "master", git, log=self.log.append)
+
+        # Assert — every step tried, then the bare commit, as before
+        self.assertEqual(sha, _TIP)
+        self.assertEqual(git.deepened, 3)
+        self.assertEqual(git.ran("update-ref"), [])
+        self.assertEqual(len(self.log), 1)
+        self.assertIn("No release tag within 1251 commits", self.log[0])
+
+    def test_NoTagsListed_DeepensNothing(self):
+        # Arrange
+        git = self._git([[_TIP]], remote_tags={})
+
+        # Act
+        cache.resolve_commit(self.root, "master", git, log=self.log.append)
+
+        # Assert
+        self.assertEqual(git.ran("rev-list"), [])
+        self.assertEqual(git.deepened, 0)
+
+    def test_TagsCantBeListed_WarnsAndBuildsAnyway(self):
+        # Arrange
+        git = self._git([[_TIP]], fail={"ls-remote"})
+
+        # Act
+        sha = cache.resolve_commit(self.root, "master", git, log=self.log.append)
+
+        # Assert
+        self.assertEqual(sha, _TIP)
+        self.assertEqual(git.deepened, 0)
+        self.assertIn("couldn't list", self.log[0])
+
+    def test_DeepenFails_WarnsAndBuildsAnyway(self):
+        # Arrange
+        git = self._git([[_TIP]], fail={"deepen"})
+
+        # Act
+        sha = cache.resolve_commit(self.root, "master", git, log=self.log.append)
+
+        # Assert
+        self.assertEqual(sha, _TIP)
+        self.assertEqual(git.ran("update-ref"), [])
+        self.assertIn("couldn't fetch", self.log[0])
+
+    def test_Tag_IsNotReachedFor(self):
+        # Arrange
+        git = FakeGit(kind="tag")
+
+        # Act
+        cache.resolve_commit(self.root, "v1.29.0", git, log=self.log.append)
+
+        # Assert — a tag names itself
+        self.assertEqual(git.ran("ls-remote"), [])
 
 
 class FetchedATagTest(CacheTestCase):
