@@ -1,15 +1,16 @@
 # Built from a fork rather than MicroPython's own repo: the Outhouse
-# Framework's, at an mpexec release tag, with its MPEXEC variant (the GIL off,
-# threads pinned to core 0). A classic ESP32 (a D1 mini, say) has a CP2102
-# console, so the banner report after the build checks it stays under 130 bytes.
+# Framework's, at a release of its develop branch (every fix it carries), with
+# its MPEXEC variant (the GIL off, threads pinned to core 0). A classic ESP32
+# (a D1 mini, say) has a CP2102 console, so the banner report after the build
+# checks it stays under 130 bytes.
 freezer:
   micropython_repo: https://github.com/the-outhouse/micropython
-  micropython_ref: v1.29.0-mpexec.3
+  micropython_ref: v1.29.0-outhouse.1
   port: esp32
   board: ESP32_GENERIC
   variant: MPEXEC
   root: src
-  out: firmware/ESP32_GENERIC-MPEXEC-v1.29.0-mpexec.3-demo.bin
+  out: firmware/ESP32_GENERIC-MPEXEC-v1.29.0-outhouse.1-demo.bin
   freeze:
     - greet
     - where.py

@@ -7,12 +7,12 @@
 # `--board W5500_EVB_PICO` builds the same for a W5500-EVB-Pico(-PoE).
 freezer:
   micropython_repo: https://github.com/the-outhouse/micropython
-  micropython_ref: v1.29.0-wiznet-mpexec.3
+  micropython_ref: v1.29.0-outhouse.1
   port: rp2
   board: W6100_EVB_PICO2
   variant: TOE
   root: src
-  out: firmware/W6100_EVB_PICO2-TOE-v1.29.0-wiznet-mpexec.3-demo.uf2
+  out: firmware/W6100_EVB_PICO2-TOE-v1.29.0-outhouse.1-demo.uf2
   freeze:
     - greet
     - where.py

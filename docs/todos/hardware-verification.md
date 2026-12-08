@@ -39,6 +39,30 @@ How to run each step: `docs/building.md`, with `examples/demo/`.
 
 ## Passed
 
+- **The fork's develop branch, three boards**, 2026-12-08:
+  the-outhouse/micropython `develop-1.29`, `v1.29.0` with its fix branches
+  merged in (mpexec's rp2 atomic-section and E2 spinlock fixes, the mpexec
+  mark on both ports, esp32's MPEXEC variant, WIZnet's boards, the TOE socket
+  fix and the TOE variant). Built with `--repo ~/code/micropython --ref
+  develop-1.29` from the cache, so the banners read the bare commit
+  (`c117addbaa`: a branch build fetches no tags). Tagged `v1.29.0-outhouse.1`
+  after, one commit on (`39425ff`, `.gitignore` only); the two fork specs build
+  that tag (banners `v1.29.0-outhouse.1`, 124 bytes on the W6100, 128 on the D1
+  mini), not reflashed.
+  - **W6100-EVB-Pico2**, variant TOE (`rp2-wiznet-toe.yaml`): all six of
+    mpexec's `toe-poll` cases passed, 10 serial connections on two chip
+    sockets, as on `v1.29.0-wiznet-mpexec.3` below.
+  - **Pico** (RPI_PICO, `rp2-pico.yaml`): BOOTSEL copy, filesystem kept,
+    `_frozen.MODULES` matched, frozen modules from flash. mpexec's
+    `atomic-spin`, core 1 busy: 839 polls/s on the atomic pollable (stock
+    v1.29.0 on the same board: 21,798), core 1's loop 6.50 → 6.56 s (stock:
+    6.50 → 8.22 s).
+  - **D1 mini** (ESP32_GENERIC, variant MPEXEC, `esp32-fork.yaml`):
+    `write-flash -z 0x1000` with no erase, filesystem kept, `_frozen.MODULES`
+    matched. 0 hangs in 40 rounds of `repl-hang` (120-byte banner);
+    `probe-caps` gave `firmware='mpexec'`, `gil=False`, `pinned=True`,
+    threading `parallel`.
+
 - **rp2 from a fork, TOE variant**, 2026-12-08: a WIZnet W6100-EVB-Pico2
   (W6100_EVB_PICO2, RP2350), the-outhouse/micropython at
   v1.29.0-wiznet-mpexec.3 (4ac4576), variant TOE (`mpconfigvariant_TOE.cmake`
