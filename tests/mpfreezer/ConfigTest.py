@@ -378,11 +378,22 @@ class BuildSpecTest(unittest.TestCase):
         self.assertIn("micropython_ref", str(caught.exception))
         self.assertIn("out", str(caught.exception))
 
-    def test_EmptyFreezeList_Raises(self):
+    def test_EmptyFreezeList_IsAllowed(self):
+        # Act — `freeze: []`: an image with nothing of the project's frozen
+        result = freeze_config.build_spec(dict(self._FULL, freeze=[]))
+
+        # Assert
+        self.assertEqual(result["freeze"], [])
+
+    def test_MissingFreeze_Raises(self):
+        # Arrange — a forgotten key isn't taken as `freeze: []`
+        spec = dict(self._FULL)
+        del spec["freeze"]
+
         # Act / Assert
         with self.assertRaises(ValueError) as caught:
-            freeze_config.build_spec(dict(self._FULL, freeze=[]))
-        self.assertIn("freeze", str(caught.exception))
+            freeze_config.build_spec(spec)
+        self.assertIn("freeze: []", str(caught.exception))
 
     def test_ScalarFreeze_Raises(self):
         # Arrange — `freeze: lib` instead of a list

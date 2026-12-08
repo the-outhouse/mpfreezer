@@ -140,7 +140,8 @@ def build_spec(spec):
 
     Fails fast (before the long container build) naming every missing
     coordinate, an unknown key (a typo would otherwise be silently ignored), or a
-    missing/empty/non-list `freeze:`. Coordinates are returned as strings,
+    missing or non-list `freeze:`. An empty one is allowed: `freeze: []` builds
+    the stock image with only the `_frozen` marker added (MODULES = []). Coordinates are returned as strings,
     `variant` is always present (None when unset), and so is
     `micropython_repo` (MicroPython's own when unset).
     """
@@ -151,10 +152,11 @@ def build_spec(spec):
     if missing:
         raise ValueError("freezer: missing required key(s): " + ", ".join(missing))
     entries = spec.get("freeze")
-    if entries is not None and not isinstance(entries, list):
+    if entries is None:
+        raise ValueError("freezer.freeze is missing: list the paths to freeze, "
+                         "or `freeze: []` for an image with nothing of yours frozen")
+    if not isinstance(entries, list):
         raise ValueError("freezer.freeze must be a list of paths")
-    if not entries:
-        raise ValueError("freezer.freeze is empty — nothing to freeze")
 
     result = dict(spec)
     for key in _REQUIRED + _OPTIONAL:

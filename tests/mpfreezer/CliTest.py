@@ -72,6 +72,21 @@ class BuilderCliTest(unittest.TestCase):
         self.assertIn("freeze('/project/src', 'lib/net')", result.output)
         self.assertNotIn("'microdot'", result.output)
 
+    def test_EmptyFreeze_BuildsTheStockImageWithTheMarker(self):
+        # Arrange — `freeze: []`: a fork's release image, nothing of ours in it
+        with open(self.path, "w") as f:
+            f.write(_FULL.replace("    - microdot\n    - lib\n", "").replace(
+                "  freeze:\n", "  freeze: []\n"))
+
+        # Act
+        result = self._run(self.path)
+
+        # Assert
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("Freezing nothing", result.output)
+        self.assertNotIn("freeze('/project/src'", result.output)
+        self.assertIn("MODULES = [\n]", result.output)
+
     def test_RefFlag_OverridesTheFile(self):
         # Act
         result = self._run(self.path, "--ref", "v1.28.1", "--no-cache")

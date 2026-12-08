@@ -76,13 +76,13 @@ def marker_source(freeze_entries):
 def validate_entries(freeze_entries):
     """Raise ValueError unless every entry is a freezable src-relative path.
 
-    Rejected: an empty list (nothing to freeze — a `freezer:` block with no
-    payload is a mistake), a non-string or empty entry, an absolute path or one
-    escaping src/ via `..` (the base is src/, entries must stay inside it), and
-    anything under templates/ (on-device caches; see above).
+    Rejected: a non-string or empty entry, an absolute path or one escaping
+    src/ via `..` (the base is src/, entries must stay inside it), and anything
+    under templates/ (on-device caches; see above). An empty list is fine: the
+    stock image plus the `_frozen` marker, for firmware that freezes nothing of
+    its own (a fork's release images, say). Leaving `freeze:` out is still
+    refused, by config.build_spec.
     """
-    if not freeze_entries:
-        raise ValueError("freezer.freeze is empty — nothing to freeze")
     for entry in freeze_entries:
         if not isinstance(entry, str) or not entry.strip():
             raise ValueError(

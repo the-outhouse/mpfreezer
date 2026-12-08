@@ -60,10 +60,14 @@ freezer:
     - config_defaults.py       # a file freezes one module
 ```
 
-- **Required:** `micropython_ref`, `port`, `board`, `out`, and a non-empty
-  `freeze`. They're checked before anything is built, so a half-written spec
-  fails in a second rather than ten minutes into make. An unknown key is an
-  error too, so a typo isn't ignored.
+- **Required:** `micropython_ref`, `port`, `board`, `out` and `freeze`.
+  They're checked before anything is built, so a half-written spec fails in a
+  second rather than ten minutes into make. An unknown key is an error too, so
+  a typo isn't ignored.
+- **`freeze: []` freezes nothing of yours:** the stock image plus the
+  `_frozen` marker, with `MODULES = []`. That's for firmware you build to
+  hand on, such as a fork's release images, where whoever deploys an app adds
+  their own modules. Leaving `freeze:` out is still an error.
 - **Flags override the file** key by key: `--ref`, `--repo`, `--port`,
   `--board`, `--variant`, `--image`, `--root`, `--out`. `--freeze` (repeatable)
   **replaces** the file's list rather than adding to it.
@@ -124,7 +128,8 @@ MODULES = [
 ```
 
 `import _frozen` failing means the board runs stock firmware; succeeding
-tells a deploy tool exactly what is in flash, so it can skip copying those
+tells a deploy tool exactly what is in flash (`MODULES = []` for a
+`freeze: []` build, which froze nothing of its own), so it can skip copying those
 modules to the filesystem. (A filesystem copy would shadow the frozen one: the
 importer searches the filesystem first.) This is mpfreezer's one contract with
 other tools, and it is versioned with mpfreezer.

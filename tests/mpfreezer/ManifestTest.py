@@ -36,10 +36,24 @@ class RenderManifestTest(unittest.TestCase):
         self.assertTrue(text.startswith("# GENERATED"))
         self.assertTrue(text.endswith("\n"))
 
-    def test_EmptyList_Raises(self):
-        # Act / Assert — a freezer: block with no payload is a mistake, not a no-op
-        with self.assertRaises(ValueError):
-            manifest.render_manifest("/src", [])
+    def test_EmptyList_IsTheStockManifestAndTheMarker(self):
+        # Act — `freeze: []`: firmware that freezes nothing of its own
+        text = manifest.render_manifest(
+            "/src", [], includes=["$(PORT_DIR)/boards/manifest.py"],
+            extra=[("/gen", "_frozen.py")])
+
+        # Assert
+        self.assertIn("include('$(PORT_DIR)/boards/manifest.py')", text)
+        self.assertIn("freeze('/gen', '_frozen.py')", text)
+        self.assertNotIn("freeze('/src'", text)
+
+    def test_EmptyList_MarkerListsNothing(self):
+        # Act
+        namespace = {}
+        exec(manifest.marker_source([]), namespace)
+
+        # Assert — the contract still holds: `import _frozen` works, MODULES is []
+        self.assertEqual(namespace["MODULES"], [])
 
     def test_IncludesComeBeforeFreezes(self):
         # Arrange — the build include()s the stock port manifest so _boot.py

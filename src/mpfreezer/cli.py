@@ -197,8 +197,12 @@ def _build(spec, name, runtime, manifest_only, micropython_dir, mount, how,
             name=container)
 
         board = board_name + ("/" + spec["variant"] if spec["variant"] else "")
-        click.echo("Freezing {} module(s) from {} ({}/{}): {}".format(
-            len(entries), name, port, board, ", ".join(entries)))
+        if entries:
+            click.echo("Freezing {} module(s) from {} ({}/{}): {}".format(
+                len(entries), name, port, board, ", ".join(entries)))
+        else:
+            click.echo("Freezing nothing of {}'s ({}/{}): the stock image, plus the "
+                       "_frozen marker (MODULES = []).".format(name, port, board))
         from_where = "" if source == ports.MICROPYTHON_REPO else " from " + source
         click.echo("MicroPython {}{}: {} ({}).".format(ref, from_where, how, micropython_dir))
         click.echo("Building in {} ({}).".format(image, image_how))
