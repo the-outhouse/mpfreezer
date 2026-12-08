@@ -39,6 +39,20 @@ How to run each step: `docs/building.md`, with `examples/demo/`.
 
 ## Passed
 
+- **rp2 from a fork, TOE variant**, 2026-12-08: a WIZnet W6100-EVB-Pico2
+  (W6100_EVB_PICO2, RP2350), the-outhouse/micropython at
+  v1.29.0-wiznet-mpexec.3 (4ac4576), variant TOE (`mpconfigvariant_TOE.cmake`
+  sets `MICROPY_PY_LWIP 0`), `docker.io/micropython/build-micropython-arm:trixie`,
+  rootless podman, from the cache (`examples/demo/rp2-wiznet-toe.yaml`). Copied
+  the `.uf2` in BOOTSEL mode. The banner said `v1.29.0-wiznet.mpexec.3` (129
+  bytes); mpexec's sync wrote to the filesystem; `_frozen.MODULES` was
+  `['greet', 'where.py']`, and both imported from flash with no copy on it.
+  No `network.ipconfig` and no lwIP in the ELF (TOE builds bring the network up
+  with `ifconfig`, which got a DHCP address). All six of mpexec's `toe-poll`
+  cases passed (held, byeclose, peerclose, silent, four, serial: 4 clients at
+  once, 10 connections in a row on two chip sockets), as in its README. The
+  other eight WIZnet boards' TOE variants built, not flashed.
+
 - **esp32 from a fork**, 2026-12-07: a D1 mini (ESP32_GENERIC, CP2102),
   the-outhouse/micropython at v1.29.0-mpexec.3, variant MPEXEC,
   `docker.io/espressif/idf:v5.5.2`, rootless podman, from the cache

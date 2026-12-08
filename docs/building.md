@@ -12,8 +12,22 @@ the worked example: a package (`greet/`) and a module (`where.py`) under
 | `esp32-c5.yaml` | esp32 / ESP32_GENERIC_C5 | v1.28.0 |
 | `esp32-p4.yaml` | esp32 / ESP32_GENERIC_P4, variant `PRE_REV3` (silicon before rev 3) | v1.29.0 |
 | `esp32-fork.yaml` | esp32 / ESP32_GENERIC, variant `MPEXEC`, from a fork (`micropython_repo:`) | v1.29.0-mpexec.3 |
+| `rp2-wiznet-toe.yaml` | rp2 / W6100_EVB_PICO2, variant `TOE` (TCP/IP on the WIZnet chip, no lwIP), from a fork | v1.29.0-wiznet-mpexec.3 |
 
 The versions differ on purpose, so a release is checked on more than one.
+Which have run on a board, and what was checked:
+[todos/hardware-verification.md](todos/hardware-verification.md).
+
+A compile-time setting, such as lwIP or the WIZnet chip's own TCP/IP stack
+(TOE), is chosen with a board variant. On rp2, the port includes
+`mpconfigvariant_<VARIANT>.cmake` after the board's `mpconfigboard.cmake`, so
+the variant can override what the board sets (esp32 boards test
+`MICROPY_BOARD_VARIANT` in their own `mpconfigboard.cmake` instead). A `-D` on
+the command line can't do this, because the board's plain `set()` hides it.
+`rp2-wiznet-toe.yaml` is built this way, and its image passed on a
+W6100-EVB-Pico2, sockets included (2026-12-08). If the board has no variant
+for the setting you want, add one on a branch of a fork and build that branch
+(`micropython_repo:`).
 
 ## 1. Install
 
